@@ -49,25 +49,14 @@ export const DEFAULT_STORE: Pick<
   clientState: undefined,
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-// Stored options may be missing fields or be malformed, so they are merged
-// with the defaults before being read.
-export const normaliseOptions = (value: unknown): Options => {
-  const options = isRecord(value) ? value : {};
-  const autofill = isRecord(options.autofill) ? options.autofill : {};
-
-  return {
-    ...(options as Partial<Options>),
-    autofill: {
-      contextMenu:
-        typeof autofill.contextMenu === 'boolean'
-          ? autofill.contextMenu
-          : DEFAULT_STORE.iCloudHmeOptions.autofill.contextMenu,
-    },
-  };
-};
+// Stored options may be missing or malformed; the context menu stays on
+// unless it was turned off.
+export const normaliseOptions = (value: unknown): Options => ({
+  autofill: {
+    contextMenu:
+      (value as Partial<Options> | undefined)?.autofill?.contextMenu !== false,
+  },
+});
 
 /**
  * Serialises a validated client for storage. Only the Hide My Email
