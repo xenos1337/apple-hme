@@ -19,7 +19,7 @@ The project is not affiliated with Apple. It is maintained by Axvant UG (haftung
 - Chrome Manifest V3, Chrome 101 or newer
 - Firefox Manifest V3 compatibility transformations, Firefox 140 or newer
 - ESLint, Prettier, and TypeScript for review gates
-- `crx3` and `web-ext` as local devDependencies for packaging
+- `crx3` as a local devDependency for Chrome packaging, and `web-ext@8.3.0` through `npx --yes` for Firefox packaging
 - GitHub Actions for CI, packaging, and GitHub Releases
 
 Use `npm ci` for deterministic installs. Do not manually edit `package-lock.json`; let npm update it.
@@ -45,8 +45,8 @@ Use `npm ci` for deterministic installs. Do not manually edit `package-lock.json
 - `utils/build.js`: production Webpack build; `--firefox` enables Firefox output.
 - `utils/webserver.js`: development server launcher.
 - `utils/clean.js`: removes `build/`.
-- `utils/package-chrome.js`: verifies the Chromium build and creates Chrome `.crx` and `.zip` packages.
-- `utils/package-firefox.js`: verifies the Firefox build and creates the AMO-ready `.zip` package.
+- `utils/verify-build.js`: fails unless `build/` holds a production build for the given browser (`chrome` or `firefox`) with the version from `package.json`.
+- `utils/package-chrome.js`: creates the Chrome `.crx` and `.zip` packages.
 - `.github/workflows/tests.yaml`: checks, builds, artifacts, and releases.
 
 Generated directories are `build/` and `artifacts/`. They must not be committed.
@@ -64,17 +64,17 @@ It also creates `popup.html` and `userguide.html` and copies the manifest, `LICE
 
 ### iCloud requests
 
-iCloud only accepts requests that carry the `Origin` and `Referer` of its web app. `src/headerRules.ts` sets these headers with `declarativeNetRequest` session rules created at runtime. There is no static ruleset. The rules match only XHR and fetch requests to icloud.com and icloud.com.cn (including subdomains) with tab ID `-1` and the extension's own host in `initiatorDomains`, so requests made by websites are never modified. The browser clears session rules when it closes, so `ICloudClient` installs them once per extension context before its first request, and the background script also installs them whenever it starts. Dynamic rules from older versions are removed after an update and on browser startup.
+iCloud only accepts requests that carry the `Origin` and `Referer` of its web app. `src/headerRules.ts` sets these headers with `declarativeNetRequest` session rules created at runtime. There is no static ruleset. The rules match only XHR and fetch requests to icloud.com and icloud.com.cn (including subdomains) with tab ID `-1` and the extension's own host in `initiatorDomains`, so requests made by websites are never modified. The browser clears session rules when it closes, so `ICloudClient` installs them once per extension context before its first request, and the background script also installs them whenever it starts. Dynamic rules from older versions are removed after an update.
 
-Host access to `https://*.icloud.com/*` and `https://*.icloud.com.cn/*` comes from `host_permissions`. Keep `ICLOUD_ORIGINS` in `src/permissions.ts` in sync with them. Users can withdraw this access in Firefox's add-ons manager or limit site access in Chromium. The popup and background check it with `hasICloudAccess()`. Without access, the popup shows an **Allow access** button that calls `requestICloudAccess()` directly in the click handler, and the context-menu item is disabled with a hint.
+Host access to `https://*.icloud.com/*` and `https://*.icloud.com.cn/*` comes from `host_permissions`. Keep `ICLOUD_ORIGINS` in `src/permissions.ts` in sync with them. Users can withdraw this access in Firefox's add-ons manager or limit site access in Chromium. The popup and background check it with `hasICloudAccess()`. Without access, the popup shows an **Allow access** button that calls `requestICloudAccess()` directly in the click handler, and the context-menu item shows a notification instead of creating an address. A failed session check without access does not drop the stored session.
 
-The background script watches successful `POST` requests to iCloud's `accountLogin` and `logout` endpoints made by icloud.com pages in regular tabs (not private windows or Firefox containers), then checks the session with iCloud. A stored session is dropped only once iCloud confirms that it has ended.
+The background script watches successful responses to iCloud's `accountLogin` and `logout` endpoints, then checks the session with iCloud. These checks run one at a time. A stored session is dropped only once iCloud confirms that it has ended.
 
 ### Content script
 
-The content-script bundle is not registered on any website. The popup's Autofill buttons and the context-menu item inject `contentScript.bundle.js` with the `scripting` API only after an explicit user gesture grants `activeTab` access. The context menu injects it into the right-clicked frame. The popup injects it into the top frame, which can reach focused fields in same-origin frames. Extension pages are never injected: the user guide imports and runs the content script itself, and the background script messages it directly. Keep this on-demand model when changing autofill behavior so the extension does not regain broad webpage host permissions.
+The content-script bundle is not registered on any website. The popup's Autofill buttons and the context-menu item inject `contentScript.bundle.js` with the `scripting` API only after an explicit user gesture grants `activeTab` access. The context menu injects it into the right-clicked frame. The popup injects it into the top frame only, so it cannot fill fields inside frames. Extension pages are never injected: the user guide imports and runs the content script itself, and the background script messages it directly. Keep this on-demand model when changing autofill behavior so the extension does not regain broad webpage host permissions.
 
-Context-menu requests carry a request ID. The first message picks and checks the field and replies with an acknowledgement, including the field's `maxLength` if it has one. The background script generates and reserves an address only after this acknowledgement and does not reserve an address that would not fit. The later address or error message with the same request ID only affects that field. Popup messages carry no request ID and fill the field that is focused at that moment. Error text is never written into a page; the background script shows a notification instead.
+Context-menu requests carry a request ID. The first message picks and checks the field and replies with an acknowledgement. The background script generates and reserves an address only after this acknowledgement. The later address or error message with the same request ID only affects that field. Popup messages carry no request ID and fill the field that is focused at that moment. Error text is never written into a page; the background script shows a notification instead.
 
 ### Firefox
 
@@ -111,10 +111,10 @@ The popup and user-guide pages connect to the dev server and reload the whole pa
 
 ```powershell
 npm run start:firefox
-npx web-ext run --source-dir build
+npx --yes web-ext@8.3.0 run --source-dir build
 ```
 
-`web-ext` is a local devDependency; do not pin another version with `npx --yes`.
+`web-ext` is not a devDependency. Use the version that `package:firefox` pins in `package.json`.
 
 ## Available npm commands
 
@@ -123,8 +123,8 @@ npx web-ext run --source-dir build
 - `npm run start:firefox`: run the Firefox development build and dev server.
 - `npm run build`: clean and create a production Chromium build.
 - `npm run build:firefox`: clean and create a production Firefox build.
-- `npm run package:chrome`: package an existing production Chromium build into CRX and ZIP files with `utils/package-chrome.js` and the local `crx3`.
-- `npm run package:firefox`: package an existing production Firefox build into an AMO-ready ZIP with `utils/package-firefox.js` and the local `web-ext`.
+- `npm run package:chrome`: check the existing build with `utils/verify-build.js`, then package it into CRX and ZIP files with `utils/package-chrome.js` and the local `crx3`.
+- `npm run package:firefox`: check the existing build with `utils/verify-build.js`, then package it into an AMO-ready ZIP with `npx --yes web-ext@8.3.0 build`.
 - `npm run typecheck`: run TypeScript without emitting files.
 - `npm run lint`: run ESLint. CI adds `--max-warnings 0`.
 - `npm run prettier`: rewrite supported files with Prettier.
@@ -155,7 +155,7 @@ npm run package:firefox
 
 The Firefox ZIP is written to `artifacts/firefox/apple-hide-my-email-v<version>-firefox.zip`.
 
-Both builds write to `build/`. Each packager fails unless `build/` holds a production build (no source maps or hot-update files) for its browser with the version from `package.json`, so build and package one browser at a time.
+Both builds write to `build/`. Each package command fails unless `build/` holds a production build (no source maps or hot-update files) for its browser with the version from `package.json`, so build and package one browser at a time.
 
 Chrome packaging creates a temporary signing key when none is supplied. That changes the extension ID. For stable signed builds, set `CHROME_EXTENSION_PRIVATE_KEY_PATH` locally to the existing PEM key. Never commit a private key.
 
@@ -199,13 +199,13 @@ Do not commit `build/`, `artifacts/`, secrets, signing keys, or local environmen
 
 ## CI behavior
 
-The `CI` workflow runs on pushes to any branch, pushed version tags matching `v*`, pull requests targeting `main`, and published GitHub releases. All actions are pinned to commit SHAs, and checkouts do not persist credentials. A concurrency group cancels superseded branch and pull request runs; tag and release runs are never cancelled.
+The `CI` workflow runs on pushes to any branch, pushed version tags matching `v*`, pull requests targeting `main`, and published GitHub releases. All actions are pinned to commit SHAs, and checkouts do not persist credentials.
 
 The jobs run in this order:
 
 1. `review`: installs dependencies, runs `npm run prettier:check`, the TypeScript check, and ESLint with `--max-warnings 0`. Pull requests also attempt a non-blocking dependency review, because GitHub does not support that action when the repository's Dependency Graph is disabled.
-2. `build`: independently builds and packages Chrome and Firefox, then stores their packages as GitHub Actions artifacts for 30 days. Tag and release runs install dependencies without the npm cache and verify the release version. The Chrome job writes the signing key only on tag and release runs, after the Webpack build and immediately before packaging, and deletes it afterwards; other runs package with a temporary key. The Firefox job runs `web-ext lint` on the build before packaging.
-3. `release`: for version tags and releases only, downloads both browser artifact sets. A tag push creates the GitHub Release with generated notes, or uploads the assets with `--clobber` if the release already exists. A published release gets the assets uploaded with `--clobber`. Uploads for the same tag run one at a time.
+2. `build`: independently builds and packages Chrome and Firefox, then stores their packages as GitHub Actions artifacts for 30 days. Tag and release runs verify the release version. The Chrome job writes the signing key only on tag and release runs, after the Webpack build and immediately before packaging, and deletes it afterwards; other runs package with a temporary key.
+3. `release`: for version tags and releases only, downloads both browser artifact sets. A tag push creates the GitHub Release with generated notes; this step fails if the release already exists. A published release gets the assets uploaded with `--clobber`.
 
 CI uses Node.js 24. The release version check requires the tag to equal `v` plus the version in `package.json`.
 
@@ -259,7 +259,7 @@ The tag workflow then checks the code, builds both browser variants, creates the
 
 ### Alternative: publish from the GitHub Releases UI
 
-In GitHub, open **Releases → Draft a new release**, choose or create the matching `v<version>` tag, and publish it. The `release.published` event checks out that tag, performs the same review and browser builds, and uploads the packages to the existing release. Creating the tag in the UI also starts a tag run; it uploads to the existing release instead of failing. Reruns overwrite same-named assets via `--clobber`.
+In GitHub, open **Releases → Draft a new release**, choose or create the matching `v<version>` tag, and publish it. The `release.published` event checks out that tag, performs the same review and browser builds, and uploads the packages to the existing release. Reruns overwrite same-named assets via `--clobber`.
 
 Do not use both methods for the same new version unless rerunning intentionally. A pushed version tag normally creates the release automatically.
 
