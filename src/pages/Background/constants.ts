@@ -15,3 +15,7 @@ export const AUTOFILL_ERROR_NOTIFICATION_COPY =
   "Couldn't create a Hide My Email address. Please try again.";
 export const ICLOUD_UNREACHABLE_COPY =
   "Couldn't reach iCloud. Check your connection and try again.";
+export const UNSUPPORTED_FIELD_NOTIFICATION_COPY =
+  'No supported email field here. Right-click a text or email field and try again.';
+export const AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY =
+  "Can't fill fields on this page. Use the toolbar button to create an address instead.";

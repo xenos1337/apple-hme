@@ -33,8 +33,6 @@ export type Store = {
   iCloudHmeOptions: Options;
   theme: 'light' | 'dark' | 'system';
   hmeListCache?: HmeListCache;
-} & {
-  [K in `hme_target_${string}`]?: string;
 };
 
 export const DEFAULT_STORE: Pick<
@@ -98,19 +96,14 @@ export const toClientState = (
 
 export async function getBrowserStorageValue<K extends keyof Store>(
   key: K
-): Promise<Store[K]>;
-export async function getBrowserStorageValue(key: string): Promise<unknown> {
+): Promise<Store[K]> {
   const store = await browser.storage.local.get(key);
-  return store[key];
+  return store[key] as Store[K];
 }
 
 export async function setBrowserStorageValue<K extends keyof Store>(
   key: K,
   value: Store[K]
-): Promise<void>;
-export async function setBrowserStorageValue(
-  key: string,
-  value: unknown
 ): Promise<void> {
   if (value === undefined) {
     await browser.storage.local.remove(key);

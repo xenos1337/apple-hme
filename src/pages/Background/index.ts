@@ -7,7 +7,12 @@ import ICloudClient, {
   isTransientError,
   PremiumMailSettings,
 } from '../../iCloudClient';
-import { AutofillData, MessageType, sendMessageToTab } from '../../messages';
+import {
+  AutofillData,
+  injectContentScript,
+  MessageType,
+  sendMessageToContentScript,
+} from '../../messages';
 import {
   ClientState,
   DEFAULT_STORE,
@@ -19,6 +24,7 @@ import {
 } from '../../storage';
 import {
   AUTOFILL_ERROR_NOTIFICATION_COPY,
+  AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY,
   CONTEXT_MENU_ITEM_ID,
   ICLOUD_UNREACHABLE_COPY,
   NOTIFICATION_MESSAGE_COPY,
@@ -26,6 +32,7 @@ import {
   SIGNED_IN_CTA_COPY,
   SIGNED_OUT_CTA_COPY,
   SIGNED_OUT_NOTIFICATION_COPY,
+  UNSUPPORTED_FIELD_NOTIFICATION_COPY,
 } from './constants';
 import { clearHmeListCache } from '../../hmeCache';
 
@@ -223,18 +230,39 @@ const onContextMenuClicked = async (
     return;
   }
 
-  const messageOptions = { frameId: info.frameId };
-  const sendAutofillMessage = (data: AutofillData) =>
-    sendMessageToTab(MessageType.Autofill, data, tab, messageOptions);
+  // The content script is injected once, into the document that was
+  // right-clicked. Later messages go to that document only and are tied to
+  // the field it picks for this request.
+  const target =
+    tab?.id === undefined
+      ? undefined
+      : await injectContentScript(tab.id, info.frameId);
+  if (target === undefined) {
+    notify(AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY);
+    return;
+  }
 
-  // Show loading state in the right input
-  await sendAutofillMessage({ loading: true });
+  const requestId = crypto.randomUUID();
+  const sendAutofillMessage = (data: AutofillData) =>
+    sendMessageToContentScript(target, MessageType.Autofill, data);
+
+  // Show loading state in the right input. Without a supported field, stop
+  // before an address is generated and reserved.
+  const loading = await sendAutofillMessage({ loading: true, requestId });
+  if (!loading.ok) {
+    notify(
+      loading.reason === 'unreachable'
+        ? AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY
+        : UNSUPPORTED_FIELD_NOTIFICATION_COPY
+    );
+    return;
+  }
 
   // Failures are reported through a notification only. The page merely learns
   // that autofilling failed, so no error details can leak into it.
   const reportFailure = async (notificationMessage: string) => {
     notify(notificationMessage);
-    await sendAutofillMessage({ error: true }).catch(console.debug);
+    await sendAutofillMessage({ error: true, requestId });
   };
 
   let hme: string;
@@ -271,7 +299,7 @@ const onContextMenuClicked = async (
   }
 
   // Send the generated email to the same input
-  await sendAutofillMessage({ data: hme });
+  await sendAutofillMessage({ data: hme, requestId });
 };
 
 if (browser.contextMenus) {
@@ -460,12 +488,15 @@ browser.runtime.onInstalled.addListener(
   }
 );
 
-// Older versions stored per-address XPaths under `hme_xpath_*` keys. They are
-// no longer used, so remove them once after an update.
-const removeStaleXPathKeys = async () => {
+// Older versions stored per-address XPaths under `hme_xpath_*` keys and the
+// last right-clicked field under `hme_target_*` keys. They are no longer used,
+// so remove them once after an update.
+const STALE_KEY_PREFIXES = ['hme_xpath_', 'hme_target_'];
+
+const removeStaleKeys = async () => {
   const store = await browser.storage.local.get(null);
   const staleKeys = Object.keys(store).filter((key) =>
-    key.startsWith('hme_xpath_')
+    STALE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))
   );
   if (staleKeys.length > 0) {
     await browser.storage.local.remove(staleKeys);
@@ -475,7 +506,7 @@ const removeStaleXPathKeys = async () => {
 browser.runtime.onInstalled.addListener(
   (details: browser.Runtime.OnInstalledDetailsType) => {
     if (details.reason === 'update') {
-      removeStaleXPathKeys().catch(console.debug);
+      removeStaleKeys().catch(console.debug);
     }
   }
 );
