@@ -1,62 +1,58 @@
 // Do this as the first thing so that any code reading it knows the right env.
 process.env.NODE_ENV = 'development';
 process.env.ASSET_PATH = '/';
+process.env.FIREFOX = process.argv.includes('--firefox') ? 'true' : 'false';
 
-if (process.argv.includes('--firefox')) {
-  process.env.FIREFOX = 'true';
-}
+const WebpackDevServer = require('webpack-dev-server');
+const webpack = require('webpack');
+const config = require('../webpack.config');
 
-var WebpackDevServer = require('webpack-dev-server'),
-  webpack = require('webpack'),
-  config = require('../webpack.config'),
-  path = require('path'),
-  PORT = process.env.PORT || 3000;
+const HOST = 'localhost';
+const PORT = Number(process.env.PORT) || 3000;
 
-var options = config.chromeExtensionBoilerplate || {};
-var excludeEntriesToHotReload = options.notHotReload || [];
-
-for (var entryName in config.entry) {
-  if (excludeEntriesToHotReload.indexOf(entryName) === -1) {
-    config.entry[entryName] = [
-      'webpack/hot/dev-server',
-      `webpack-dev-server/client?hot=true&hostname=localhost&port=${PORT}`,
-    ].concat(config.entry[entryName]);
-  }
-}
-
-config.plugins = [new webpack.HotModuleReplacementPlugin()].concat(
-  config.plugins || []
-);
+const { notHotReload = [] } = config.chromeExtensionBoilerplate || {};
 
 delete config.chromeExtensionBoilerplate;
 
-var compiler = webpack(config);
+// The extension pages (popup and user guide) reload themselves after every
+// rebuild. The client is added by hand so that the background service worker
+// and the content script, which runs inside websites, never connect to the dev
+// server. No module accepts hot updates, so a full page reload is used rather
+// than hot module replacement, which also keeps hot-update files out of build/.
+const reloadClient = `webpack-dev-server/client/index.js?${new URLSearchParams({
+  protocol: 'ws:',
+  hostname: HOST,
+  port: String(PORT),
+  apply: 'reload',
+})}`;
 
-var server = new WebpackDevServer(
+for (const entryName of Object.keys(config.entry)) {
+  if (!notHotReload.includes(entryName)) {
+    config.entry[entryName] = [reloadClient].concat(config.entry[entryName]);
+  }
+}
+
+const compiler = webpack(config);
+
+const server = new WebpackDevServer(
   {
-    hot: false,
-    client: false,
-    host: 'localhost',
+    host: HOST,
     port: PORT,
-    static: {
-      directory: path.join(__dirname, '../build'),
-    },
+    hot: false,
+    liveReload: true,
+    // The reload client is added to the extension page entries above.
+    client: false,
+    // The browser loads the extension from build/, which is written directly.
+    // Serving and watching it as well would trigger reload loops.
+    static: false,
     devMiddleware: {
-      publicPath: `http://localhost:${PORT}/`,
       writeToDisk: true,
     },
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-    },
-    allowedHosts: 'all',
   },
   compiler
 );
 
-if (process.env.NODE_ENV === 'development' && module.hot) {
-  module.hot.accept();
-}
-
-(async () => {
-  await server.start();
-})();
+server.start().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

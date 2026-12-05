@@ -1,11 +1,11 @@
 const webpack = require('webpack'),
+  fs = require('fs'),
   path = require('path'),
   { version: packageVersion } = require('./package.json'),
   CopyWebpackPlugin = require('copy-webpack-plugin'),
   HtmlWebpackPlugin = require('html-webpack-plugin'),
   TerserPlugin = require('terser-webpack-plugin'),
   MiniCssExtractPlugin = require('mini-css-extract-plugin'),
-  { CleanWebpackPlugin } = require('clean-webpack-plugin'),
   ASSET_PATH = process.env.ASSET_PATH || '/',
   FIREFOX = process.env.FIREFOX === 'true';
 
@@ -34,18 +34,141 @@ const applyFirefoxManifestTransformations = (manifest) => {
     background: {
       scripts: [service_worker],
     },
-    ...{
-      browser_specific_settings: {
-        gecko: {
-          id: 'apple-hide-my-email@axvant.com',
-          // Minimum version of Firefox that supports declarativeNetRequest:
-          // https://blog.mozilla.org/addons/2023/05/17/declarativenetrequest-available-in-firefox/
-          strict_min_version: '113.0',
+    browser_specific_settings: {
+      gecko: {
+        id: 'apple-hide-my-email@axvant.com',
+        // Firefox 140 (ESR) is the first release that honours
+        // data_collection_permissions, and Firefox 127+ grants host
+        // permissions at install time.
+        strict_min_version: '140.0',
+        // https://extensionworkshop.com/documentation/develop/firefox-builtin-data-consent/
+        // The hostname of the current website is sent to Apple's iCloud
+        // service as the label of an address the user creates. Nothing is
+        // sent to the extension's developer.
+        data_collection_permissions: {
+          required: ['browsingActivity'],
         },
+      },
+      // Firefox for Android honours data_collection_permissions from 142.
+      gecko_android: {
+        strict_min_version: '142.0',
       },
     },
   };
 };
+
+// Packages whose output ends up in the build without being bundled as a
+// module (Tailwind's generated base styles).
+const additionalNoticePackages = ['tailwindcss'];
+
+const findPackageRoot = (file) => {
+  const parts = file.split(/[\\/]/);
+  const index = parts.lastIndexOf('node_modules');
+
+  if (index === -1 || index + 1 >= parts.length) {
+    return null;
+  }
+
+  const nameLength = parts[index + 1].startsWith('@') ? 2 : 1;
+
+  return parts.slice(0, index + 1 + nameLength).join(path.sep);
+};
+
+const readPackageNotice = (root) => {
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(root, 'package.json'), 'utf8')
+  );
+  const license =
+    (typeof pkg.license === 'string' ? pkg.license : pkg.license?.type) ||
+    (pkg.licenses || []).map((entry) => entry.type || entry).join(' OR ') ||
+    'UNKNOWN';
+  const repository =
+    typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
+  const licenseTexts = fs
+    .readdirSync(root)
+    .filter((name) => /^(licen[cs]e|copying|notice)(\..*)?$/i.test(name))
+    .sort()
+    .map((name) =>
+      fs
+        .readFileSync(path.join(root, name), 'utf8')
+        .replace(/\r\n?/g, '\n')
+        .trim()
+    );
+
+  return {
+    name: pkg.name,
+    version: pkg.version,
+    license,
+    source: pkg.homepage || repository,
+    licenseTexts,
+  };
+};
+
+// Terser strips the license comments from bundled packages, so their notices
+// are collected into a single file shipped with the extension.
+class ThirdPartyNoticesPlugin {
+  apply(compiler) {
+    const { Compilation, sources } = compiler.webpack;
+    const name = 'ThirdPartyNoticesPlugin';
+
+    compiler.hooks.thisCompilation.tap(name, (compilation) => {
+      compilation.hooks.processAssets.tap(
+        { name, stage: Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL },
+        () => {
+          const roots = additionalNoticePackages.map((packageName) =>
+            path.dirname(require.resolve(`${packageName}/package.json`))
+          );
+
+          for (const chunk of compilation.chunks) {
+            for (const module of compilation.chunkGraph.getChunkModulesIterable(
+              chunk
+            )) {
+              // Concatenated modules wrap the modules they contain.
+              for (const inner of module.modules || [module]) {
+                const file = inner.nameForCondition && inner.nameForCondition();
+                const root = file && findPackageRoot(file);
+
+                if (root && !roots.includes(root)) {
+                  roots.push(root);
+                }
+              }
+            }
+          }
+
+          const notices = roots
+            .map(readPackageNotice)
+            .sort(
+              (a, b) =>
+                a.name.localeCompare(b.name) ||
+                a.version.localeCompare(b.version)
+            );
+          const separator = '='.repeat(80);
+          const text = [
+            `Apple Hide My Email ${packageVersion} includes the following third-party software.`,
+            'Their copyright and license notices are reproduced below.',
+            ...notices.map((notice) =>
+              [
+                separator,
+                `${notice.name} ${notice.version}`,
+                `License: ${notice.license}`,
+                ...(notice.source ? [`Source: ${notice.source}`] : []),
+                '',
+                ...(notice.licenseTexts.length > 0
+                  ? notice.licenseTexts
+                  : ['No license file is included in this package.']),
+              ].join('\n')
+            ),
+          ].join('\n\n');
+
+          compilation.emitAsset(
+            'THIRD_PARTY_NOTICES.txt',
+            new sources.RawSource(`${text}\n`)
+          );
+        }
+      );
+    });
+  }
+}
 
 const options = {
   mode: isDev ? 'development' : 'production',
@@ -67,9 +190,7 @@ const options = {
   module: {
     rules: [
       {
-        // look for .css or .scss files
-        test: /\.(css|scss)$/,
-        // in the `src` directory
+        test: /\.css$/,
         use: [
           {
             loader: MiniCssExtractPlugin.loader,
@@ -80,22 +201,12 @@ const options = {
           {
             loader: 'postcss-loader',
           },
-          {
-            loader: 'sass-loader',
-            options: {
-              sourceMap: true,
-            },
-          },
         ],
       },
       {
-        test: new RegExp('.(' + fileExtensions.join('|') + ')$'),
+        test: new RegExp('\\.(' + fileExtensions.join('|') + ')$'),
         type: 'asset/resource',
         exclude: /node_modules/,
-        // loader: 'file-loader',
-        // options: {
-        //   name: '[name].[ext]',
-        // },
       },
       {
         test: /\.html$/,
@@ -114,16 +225,17 @@ const options = {
     ],
   },
   resolve: {
-    extensions: fileExtensions
-      .map((extension) => '.' + extension)
-      .concat(['.js', '.jsx', '.ts', '.tsx', '.css']),
+    extensions: ['.ts', '.tsx', '.js', '.jsx', '.json', '.css'],
   },
   plugins: [
     new MiniCssExtractPlugin(),
-    new CleanWebpackPlugin({ verbose: false }),
-    new webpack.ProgressPlugin(),
+    // Progress output only helps in an interactive terminal.
+    ...(process.stdout.isTTY && !process.env.CI
+      ? [new webpack.ProgressPlugin()]
+      : []),
     // expose and write the allowed env vars on the compiled bundle
     new webpack.EnvironmentPlugin(['NODE_ENV']),
+    new ThirdPartyNoticesPlugin(),
     new CopyWebpackPlugin({
       patterns: [
         {
@@ -136,16 +248,21 @@ const options = {
 
             return Buffer.from(
               JSON.stringify({
-                version: packageVersion,
                 ...(!FIREFOX
                   ? manifest
                   : applyFirefoxManifestTransformations(manifest)),
+                version: packageVersion,
               })
             );
           },
         },
         {
           from: 'src/rules.json',
+          to: path.join(__dirname, 'build'),
+          force: true,
+        },
+        {
+          from: 'LICENSE',
           to: path.join(__dirname, 'build'),
           force: true,
         },
@@ -175,11 +292,6 @@ const options = {
           force: true,
         },
         {
-          from: 'src/assets/img/logo-512.png',
-          to: path.join(__dirname, 'build'),
-          force: true,
-        },
-        {
           from: 'src/assets/img/icloud-sign-in.webp',
           to: path.join(__dirname, 'build'),
           force: true,
@@ -204,6 +316,10 @@ const options = {
       cache: false,
     }),
   ],
+  // Bundles are loaded from the extension package, not over the network.
+  performance: {
+    hints: false,
+  },
   infrastructureLogging: {
     level: 'info',
   },
@@ -216,6 +332,7 @@ if (isDev) {
     minimize: true,
     minimizer: [
       new TerserPlugin({
+        // License notices are collected in THIRD_PARTY_NOTICES.txt.
         extractComments: false,
       }),
     ],
