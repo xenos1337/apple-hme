@@ -530,6 +530,9 @@ export class UpdateFwdToHmeException extends ICloudError {
   name = 'UpdateFwdToHmeException';
 }
 
+// The note saved with an address when no note is given.
+export const DEFAULT_HME_NOTE = 'Generated with Apple Hide My Email extension';
+
 export class PremiumMailSettings {
   constructor(readonly client: ICloudClient) {}
 
@@ -585,10 +588,11 @@ export class PremiumMailSettings {
     return hme;
   }
 
+  // Without a note, DEFAULT_HME_NOTE is saved; an empty note saves none.
   async reserveHme(
     hme: string,
     label: string,
-    note: string | undefined = 'Generated with Apple Hide My Email by Axvant'
+    note: string = DEFAULT_HME_NOTE
   ): Promise<HmeEmail> {
     const response = (await this.client.request(
       'POST',

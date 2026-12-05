@@ -23,6 +23,8 @@ import React, {
   ReactNode,
   useCallback,
   useEffect,
+  useId,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -37,13 +39,18 @@ import {
 import { toUserMessage } from '../../errorMessages';
 import ICloudClient, {
   AuthState,
+  DEFAULT_HME_NOTE,
   detectAuthenticatedClient,
   HmeEmail,
   isAuthError,
   ListHmeResult,
   PremiumMailSettings,
 } from '../../iCloudClient';
-import { MessageType, sendMessageToTab } from '../../messages';
+import {
+  AutofillFailureReason,
+  MessageType,
+  sendMessageToTab,
+} from '../../messages';
 import {
   ClientState,
   DEFAULT_STORE,
@@ -182,24 +189,269 @@ const SignInInstructions = (props: SignInInstructionsProps) => {
   );
 };
 
-const ReservationResult = (props: { hme: HmeEmail }) => {
-  const onCopyToClipboardClick = async () => {
-    await navigator.clipboard.writeText(props.hme.hme);
+const useIsMountedRef = () => {
+  const isMountedRef = useRef(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  return isMountedRef;
+};
+
+const FEEDBACK_DURATION_MS = 1600;
+
+// Always rendered, so that screen readers announce a message when it appears.
+const StatusMessage = (props: {
+  message?: string;
+  isError?: boolean;
+  className?: string;
+}) => {
+  const toneClassName = props.isError
+    ? 'text-red-600 dark:text-red-300'
+    : 'text-emerald-700 dark:text-emerald-300';
+
+  return (
+    <p
+      role="status"
+      className={
+        props.message
+          ? `mb-0 text-xs leading-5 ${toneClassName} ${props.className || ''}`
+          : 'sr-only'
+      }
+    >
+      {props.message}
+    </p>
+  );
+};
+
+type AddressActionFeedback =
+  | { kind: 'copied' }
+  | { kind: 'filled' }
+  | { kind: 'error'; message: string };
+
+const COPY_FAILED_COPY = "Couldn't copy the address.";
+const AUTOFILL_FAILED_COPY = "Couldn't fill the field.";
+
+const autofillFailureMessage = (reason: AutofillFailureReason): string => {
+  switch (reason) {
+    case 'no-target':
+      return 'Click into an email field on the page first.';
+    case 'unsupported-field':
+      return "That field can't be filled.";
+    case 'unreachable':
+      return "Can't fill fields on this page.";
+    default:
+      return AUTOFILL_FAILED_COPY;
+  }
+};
+
+const addressActionFeedbackMessage = (
+  feedback: AddressActionFeedback | undefined
+): string | undefined => {
+  switch (feedback?.kind) {
+    case 'copied':
+      return 'Copied';
+    case 'filled':
+      return 'Filled';
+    case 'error':
+      return feedback.message;
+    default:
+      return undefined;
+  }
+};
+
+// Copies or autofills an address and reports the outcome. Successes are shown
+// briefly; errors stay until the next action.
+const useAddressActions = (address: string) => {
+  const [feedback, setFeedback] = useState<AddressActionFeedback>();
+  const [isAutofilling, setIsAutofilling] = useState(false);
+  const isMountedRef = useIsMountedRef();
+  const feedbackTimeoutRef = useRef<number>();
+
+  // Feedback belongs to the address it was shown for.
+  useEffect(() => {
+    setFeedback(undefined);
+    return () => window.clearTimeout(feedbackTimeoutRef.current);
+  }, [address]);
+
+  const showFeedback = (next: AddressActionFeedback) => {
+    if (!isMountedRef.current) return;
+    window.clearTimeout(feedbackTimeoutRef.current);
+    setFeedback(next);
+    if (next.kind !== 'error') {
+      feedbackTimeoutRef.current = window.setTimeout(
+        () => setFeedback(undefined),
+        FEEDBACK_DURATION_MS
+      );
+    }
   };
 
-  const onAutofillClick = async () => {
-    await sendMessageToTab(MessageType.Autofill, {
-      data: props.hme.hme,
-    });
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(address);
+      showFeedback({ kind: 'copied' });
+    } catch (e) {
+      console.debug('Could not copy the address', e);
+      showFeedback({ kind: 'error', message: COPY_FAILED_COPY });
+    }
   };
+
+  const autofill = async () => {
+    if (isAutofilling) return;
+    setIsAutofilling(true);
+    try {
+      const response = await sendMessageToTab(MessageType.Autofill, {
+        data: address,
+      });
+      showFeedback(
+        response.ok
+          ? { kind: 'filled' }
+          : { kind: 'error', message: autofillFailureMessage(response.reason) }
+      );
+    } catch (e) {
+      console.debug('Could not autofill the address', e);
+      showFeedback({ kind: 'error', message: AUTOFILL_FAILED_COPY });
+    } finally {
+      if (isMountedRef.current) setIsAutofilling(false);
+    }
+  };
+
+  return { feedback, isAutofilling, copy, autofill };
+};
+
+// Asks for confirmation in place of the trigger before a destructive action.
+// Cancel, Escape or moving the focus out of the prompt cancels it.
+const ConfirmAction = (props: {
+  prompt: string;
+  confirmLabel: string;
+  confirmClassName: string;
+  cancelClassName: string;
+  className?: string;
+  onConfirm: () => void;
+  children: (requestConfirmation: () => void) => ReactNode;
+}) => {
+  const [isConfirming, setIsConfirming] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const focusTargetRef = useRef<'cancel' | 'trigger'>();
+  const promptId = useId();
+
+  useEffect(() => {
+    const focusTarget = focusTargetRef.current;
+    focusTargetRef.current = undefined;
+    if (focusTarget === 'cancel') {
+      cancelRef.current?.focus();
+    } else if (focusTarget === 'trigger') {
+      containerRef.current?.querySelector('button')?.focus();
+    }
+  }, [isConfirming]);
+
+  const requestConfirmation = () => {
+    focusTargetRef.current = 'cancel';
+    setIsConfirming(true);
+  };
+
+  const cancel = () => {
+    focusTargetRef.current = 'trigger';
+    setIsConfirming(false);
+  };
+
+  const confirm = () => {
+    setIsConfirming(false);
+    props.onConfirm();
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    }
+  };
+
+  // Keeps the focus inside the prompt when a button is clicked, as browsers
+  // that do not focus clicked buttons would otherwise cancel it on blur.
+  const keepFocus = (e: React.MouseEvent<HTMLButtonElement>) =>
+    e.preventDefault();
+
+  return (
+    <div ref={containerRef} className={props.className}>
+      {isConfirming ? (
+        <div
+          role="group"
+          aria-labelledby={promptId}
+          className="space-y-2"
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsConfirming(false);
+            }
+          }}
+        >
+          <p
+            id={promptId}
+            className="mb-0 px-1 text-sm font-semibold text-text-light dark:text-text-dark"
+          >
+            {props.prompt}
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className={props.confirmClassName}
+              onClick={confirm}
+              onKeyDown={onKeyDown}
+              onMouseDown={keepFocus}
+            >
+              {props.confirmLabel}
+            </button>
+            <button
+              ref={cancelRef}
+              type="button"
+              className={props.cancelClassName}
+              onClick={cancel}
+              onKeyDown={onKeyDown}
+              onMouseDown={keepFocus}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        props.children(requestConfirmation)
+      )}
+    </div>
+  );
+};
+
+const ReservationResult = (props: { hme: HmeEmail }) => {
+  const { feedback, isAutofilling, copy, autofill } = useAddressActions(
+    props.hme.hme
+  );
+  const cardRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const addressId = useId();
+
+  // The card may be below the fold of the popup. Moving the focus to it also
+  // announces it to screen readers.
+  useEffect(() => {
+    cardRef.current?.scrollIntoView({ block: 'nearest' });
+    cardRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const btnClassName =
     'inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-action-light px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-transform hover:bg-actionHover-light active:scale-[0.96] focus:outline-none focus:ring-2 focus:ring-primary-light/30 dark:bg-action-dark dark:text-text-dark dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)] dark:hover:bg-actionHover-dark dark:focus:ring-white/20';
 
   return (
     <div
-      className="space-y-3 rounded-xl bg-emerald-50 p-3 text-sm shadow-[0_0_0_1px_rgba(5,150,105,0.16),0_1px_2px_-1px_rgba(0,0,0,0.06)] dark:bg-emerald-900/20 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]"
-      role="alert"
+      ref={cardRef}
+      tabIndex={-1}
+      className="space-y-3 rounded-xl bg-emerald-50 p-3 text-sm shadow-[0_0_0_1px_rgba(5,150,105,0.16),0_1px_2px_-1px_rgba(0,0,0,0.06)] focus:outline-none dark:bg-emerald-900/20 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]"
+      role="group"
+      aria-labelledby={titleId}
+      aria-describedby={addressId}
     >
       <div className="flex items-start gap-2.5">
         <span
@@ -209,32 +461,40 @@ const ReservationResult = (props: { hme: HmeEmail }) => {
           <FontAwesomeIcon icon={faCheck} className="text-xs" />
         </span>
         <div className="min-w-0">
-          <p className="font-semibold leading-5 text-emerald-900 dark:text-emerald-100">
+          <p
+            id={titleId}
+            className="font-semibold leading-5 text-emerald-900 dark:text-emerald-100"
+          >
             Email reserved
           </p>
-          <p className="break-all leading-5 text-emerald-700 dark:text-emerald-300">
+          <p
+            id={addressId}
+            className="break-all leading-5 text-emerald-700 dark:text-emerald-300"
+          >
             {props.hme.hme}
           </p>
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          className={btnClassName}
-          onClick={onCopyToClipboardClick}
-        >
+        <button type="button" className={btnClassName} onClick={copy}>
           <FontAwesomeIcon icon={faClipboard} />
           Copy to clipboard
         </button>
         <button
           type="button"
           className={btnClassName}
-          onClick={onAutofillClick}
+          onClick={autofill}
+          disabled={isAutofilling}
+          aria-busy={isAutofilling || undefined}
         >
           <FontAwesomeIcon icon={faCheck} />
           Autofill
         </button>
       </div>
+      <StatusMessage
+        message={addressActionFeedbackMessage(feedback)}
+        isError={feedback?.kind === 'error'}
+      />
     </div>
   );
 };
@@ -288,22 +548,49 @@ const SignOutButton = (props: {
   callback: () => void;
   client: ICloudClient;
 }) => {
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const isSigningOutRef = useRef(false);
+  const isMountedRef = useIsMountedRef();
+
+  const signOut = async () => {
+    if (isSigningOutRef.current) return;
+    isSigningOutRef.current = true;
+    setIsSigningOut(true);
+    try {
+      await props.client.signOut();
+      setBrowserStorageValue('clientState', undefined);
+      performDeauthSideEffects();
+      props.callback();
+    } finally {
+      isSigningOutRef.current = false;
+      if (isMountedRef.current) setIsSigningOut(false);
+    }
+  };
+
+  const promptButtonClassName =
+    'min-h-[40px] rounded-lg px-3 text-sm font-semibold focus:outline-none focus:ring-2';
+
   return (
-    <FooterButton
-      className="popup-signout-button w-full min-h-[48px] justify-start rounded-lg px-3 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-inset focus:ring-red-500/30 dark:focus:ring-red-400/30"
-      onClick={async () => {
-        await props.client.signOut();
-        setBrowserStorageValue('clientState', undefined);
-        performDeauthSideEffects();
-        props.callback();
-      }}
-      label="Sign out"
-      icon={faSignOut}
-    />
+    <ConfirmAction
+      prompt="Sign out of iCloud in this browser?"
+      confirmLabel="Sign out"
+      confirmClassName={`${promptButtonClassName} text-white bg-red-600 hover:bg-red-700 dark:bg-red-950 dark:hover:bg-red-900 focus:ring-red-500/30 dark:focus:ring-red-500/20`}
+      cancelClassName={`${promptButtonClassName} border border-line-light bg-control-light text-text-light hover:bg-elevated-light focus:ring-primary-light/30 dark:border-line-dark dark:bg-control-dark dark:text-text-dark dark:hover:bg-elevated-dark dark:focus:ring-white/20`}
+      onConfirm={signOut}
+    >
+      {(requestConfirmation) => (
+        <FooterButton
+          className="popup-signout-button w-full min-h-[48px] justify-start rounded-lg px-3 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-inset focus:ring-red-500/30 disabled:cursor-not-allowed disabled:opacity-60 dark:focus:ring-red-400/30"
+          onClick={requestConfirmation}
+          disabled={isSigningOut}
+          aria-busy={isSigningOut || undefined}
+          label={isSigningOut ? 'Signing out…' : 'Sign out of iCloud'}
+          icon={faSignOut}
+        />
+      )}
+    </ConfirmAction>
   );
 };
-
-const DEFAULT_HME_NOTE = 'Generated with Apple Hide My Email extension';
 
 const HmeGenerator = (props: {
   client: ICloudClient;
@@ -322,17 +609,10 @@ const HmeGenerator = (props: {
   const [tabHost, setTabHost] = useState('');
 
   const [note, setNote] = useState(DEFAULT_HME_NOTE);
-  const [label, setLabel] = useState<string>();
+  const [label, setLabel] = useState('');
 
-  const isMountedRef = useRef(false);
+  const isMountedRef = useIsMountedRef();
   const latestGenerateRequestRef = useRef(0);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
 
   const generateHmeEmail = useCallback(
     async (client: ICloudClient) => {
@@ -359,7 +639,7 @@ const HmeGenerator = (props: {
         if (isLatestRequest()) setIsEmailRefreshSubmitting(false);
       }
     },
-    [onSessionExpired]
+    [isMountedRef, onSessionExpired]
   );
 
   useEffect(() => {
@@ -376,7 +656,8 @@ const HmeGenerator = (props: {
       if (tabUrl !== undefined) {
         const { hostname } = new URL(tabUrl);
         setTabHost(hostname);
-        setLabel(hostname);
+        // Keep a label the user has already typed.
+        setLabel((currentLabel) => currentLabel || hostname);
       }
     };
 
@@ -391,38 +672,51 @@ const HmeGenerator = (props: {
 
   const onUseSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setIsUseSubmitting(true);
+    if (hmeEmail === undefined || isUseSubmitting) return;
+
     setReservedHme(undefined);
     setReserveError(undefined);
 
-    if (hmeEmail !== undefined) {
-      try {
-        const pms = new PremiumMailSettings(props.client);
-        const reservedHme = await pms.reserveHme(
-          hmeEmail,
-          label || tabHost,
-          note || undefined
-        );
-        setReservedHme(reservedHme);
-        setLabel(undefined);
-        setNote(DEFAULT_HME_NOTE);
-        // The address is reserved even if it cannot be added to the cache.
-        updateCachedHmeList(props.client, addCachedEmail(reservedHme)).catch(
-          console.debug
-        );
-      } catch (e) {
-        if (isAuthError(e)) {
-          onSessionExpired();
-        } else {
-          setReserveError(toUserMessage(e));
-        }
-      }
+    const reservationLabel = label.trim() || tabHost;
+    if (!reservationLabel) {
+      setReserveError('Enter a label.');
+      return;
     }
-    setIsUseSubmitting(false);
+
+    setIsUseSubmitting(true);
+    try {
+      const pms = new PremiumMailSettings(props.client);
+      // An empty note is saved as no note.
+      const reserved = await pms.reserveHme(
+        hmeEmail,
+        reservationLabel,
+        note.trim()
+      );
+      // The address is reserved even if it cannot be added to the cache.
+      updateCachedHmeList(props.client, addCachedEmail(reserved)).catch(
+        console.debug
+      );
+      if (!isMountedRef.current) return;
+      setReservedHme(reserved);
+      setLabel(tabHost);
+      setNote(DEFAULT_HME_NOTE);
+    } catch (e) {
+      if (!isMountedRef.current) return;
+      if (isAuthError(e)) {
+        onSessionExpired();
+      } else {
+        setReserveError(toUserMessage(e));
+      }
+    } finally {
+      if (isMountedRef.current) setIsUseSubmitting(false);
+    }
   };
 
   const isReservationFormDisabled =
     !hmeEmail || isEmailRefreshSubmitting || hmeEmail === reservedHme?.hme;
+  // Inputs stay unchanged while the address is being reserved.
+  const areReservationInputsDisabled =
+    isReservationFormDisabled || isUseSubmitting;
 
   const reservationFormInputClassName =
     'appearance-none rounded-lg relative block w-full min-h-[42px] px-3 py-2 border border-line-light dark:border-line-dark placeholder-muted-light dark:placeholder-zinc-600 text-text-light dark:text-text-dark bg-control-light dark:bg-control-dark focus:outline-none focus:border-primary-light dark:focus:border-zinc-500 focus:ring-2 focus:ring-primary-light/10 dark:focus:ring-white/10 focus:z-10 sm:text-sm';
@@ -460,7 +754,7 @@ const HmeGenerator = (props: {
                 type="button"
                 className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-line-light bg-control-light px-3 text-sm font-medium text-primary-light shadow-sm transition-colors hover:bg-elevated-light hover:text-actionHover-light focus:outline-none focus:ring-2 focus:ring-primary-light/30 disabled:cursor-not-allowed disabled:opacity-60 dark:border-line-dark dark:bg-control-dark dark:text-blue-400 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.06)] dark:hover:bg-elevated-dark dark:hover:text-blue-300 dark:focus:ring-white/20"
                 onClick={onEmailRefreshClick}
-                disabled={isEmailRefreshSubmitting}
+                disabled={isEmailRefreshSubmitting || isUseSubmitting}
                 aria-label={regenerateLabel}
                 aria-busy={isEmailRefreshSubmitting}
               >
@@ -485,10 +779,10 @@ const HmeGenerator = (props: {
                   id="label"
                   placeholder={tabHost}
                   required
-                  value={label || ''}
+                  value={label}
                   onChange={(e) => setLabel(e.target.value)}
                   className={reservationFormInputClassName}
-                  disabled={isReservationFormDisabled}
+                  disabled={areReservationInputsDisabled}
                 />
               </div>
               <div>
@@ -499,10 +793,10 @@ const HmeGenerator = (props: {
                   id="note"
                   rows={1}
                   className={reservationFormInputClassName}
-                  placeholder={DEFAULT_HME_NOTE}
-                  value={note || ''}
+                  placeholder="Optional"
+                  value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  disabled={isReservationFormDisabled}
+                  disabled={areReservationInputsDisabled}
                 ></textarea>
               </div>
               <LoadingButton
@@ -513,7 +807,9 @@ const HmeGenerator = (props: {
               </LoadingButton>
               {reserveError && <ErrorMessage>{reserveError}</ErrorMessage>}
             </form>
-            {reservedHme && <ReservationResult hme={reservedHme} />}
+            {reservedHme && (
+              <ReservationResult key={reservedHme.hme} hme={reservedHme} />
+            )}
           </div>
         </TitledComponent>
       </div>
@@ -587,15 +883,9 @@ const HmeDetails = (props: {
     });
   };
 
-  const onCopyClick = async () => {
-    await navigator.clipboard.writeText(props.hme.hme);
-  };
-
-  const onAutofillClick = async () => {
-    await sendMessageToTab(MessageType.Autofill, {
-      data: props.hme.hme,
-    });
-  };
+  const { feedback, isAutofilling, copy, autofill } = useAddressActions(
+    props.hme.hme
+  );
 
   const btnClassName =
     'w-full min-h-[42px] justify-center text-white dark:text-text-dark focus:ring-2 focus:outline-none font-semibold rounded-lg px-2 py-3 text-center inline-flex items-center';
@@ -656,14 +946,16 @@ const HmeDetails = (props: {
         <button
           title="Copy"
           className={`${btnClassName} bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20 shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]`}
-          onClick={onCopyClick}
+          onClick={copy}
         >
           <FontAwesomeIcon icon={faClipboard} />
         </button>
         <button
           title="Autofill"
           className={`${btnClassName} bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20 shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]`}
-          onClick={onAutofillClick}
+          onClick={autofill}
+          disabled={isAutofilling}
+          aria-busy={isAutofilling || undefined}
         >
           <FontAwesomeIcon icon={faCheck} />
         </button>
@@ -683,38 +975,45 @@ const HmeDetails = (props: {
           <FontAwesomeIcon icon={props.hme.isActive ? faBan : faRefresh} />
         </LoadingButton>
         {!props.hme.isActive && (
-          <LoadingButton
-            title="Delete"
-            className={`${btnClassName} ${
-              isActivationPending ? '' : dangerBtnClassName
-            } col-span-3`}
-            onClick={onDeletionClick}
-            loading={isDeletionPending}
-            disabled={isActivationPending}
+          <ConfirmAction
+            className="col-span-3"
+            prompt="Delete permanently?"
+            confirmLabel="Confirm"
+            confirmClassName={`${btnClassName} ${dangerBtnClassName}`}
+            cancelClassName={`${btnClassName} ${actionBtnClassName}`}
+            onConfirm={onDeletionClick}
           >
-            <FontAwesomeIcon icon={faTrashAlt} className="mr-1" /> Delete
-          </LoadingButton>
+            {(requestConfirmation) => (
+              <LoadingButton
+                title="Delete"
+                className={`${btnClassName} ${
+                  isActivationPending ? '' : dangerBtnClassName
+                }`}
+                onClick={requestConfirmation}
+                loading={isDeletionPending}
+                disabled={isActivationPending}
+              >
+                <FontAwesomeIcon icon={faTrashAlt} className="mr-1" /> Delete
+              </LoadingButton>
+            )}
+          </ConfirmAction>
         )}
       </div>
+      <StatusMessage
+        message={addressActionFeedbackMessage(feedback)}
+        isError={feedback?.kind === 'error'}
+      />
     </div>
   );
 };
 
-const searchHmeEmails = (
-  searchPrompt: string,
-  hmeEmails: HmeEmail[]
-): HmeEmail[] | undefined => {
-  if (!searchPrompt) {
-    return undefined;
-  }
-
-  const searchEngine = new Fuse(hmeEmails, {
-    keys: ['label', 'hme'],
+const createHmeSearchIndex = (hmeEmails: HmeEmail[]): Fuse<HmeEmail> =>
+  new Fuse(hmeEmails, {
+    keys: ['label', 'hme', 'note'],
     threshold: 0.4,
+    // Match anywhere in a field, not only near its start.
+    ignoreLocation: true,
   });
-  const searchResults = searchEngine.search(searchPrompt);
-  return searchResults.map((result) => result.item);
-};
 
 const HmeListItem = (props: {
   hme: HmeEmail;
@@ -725,38 +1024,13 @@ const HmeListItem = (props: {
   deletionCallback: () => void;
   onSessionExpired: () => void;
 }) => {
-  const [isCopied, setIsCopied] = useState(false);
-  const [isAutofillSubmitting, setIsAutofillSubmitting] = useState(false);
+  const { feedback, isAutofilling, copy, autofill } = useAddressActions(
+    props.hme.hme
+  );
+  const isCopied = feedback?.kind === 'copied';
   // Kept here rather than in the details, so that closing and reopening them
   // while a request runs does not enable the actions again.
   const [pendingAction, setPendingAction] = useState<HmeAction>();
-
-  useEffect(() => {
-    setIsCopied(false);
-  }, [props.hme.hme]);
-
-  const onCopyClick = async () => {
-    try {
-      await navigator.clipboard.writeText(props.hme.hme);
-      setIsCopied(true);
-      window.setTimeout(() => setIsCopied(false), 1600);
-    } catch (e) {
-      console.debug(e);
-    }
-  };
-
-  const onAutofillClick = async () => {
-    setIsAutofillSubmitting(true);
-    try {
-      await sendMessageToTab(MessageType.Autofill, {
-        data: props.hme.hme,
-      });
-    } catch (e) {
-      console.debug(e);
-    } finally {
-      setIsAutofillSubmitting(false);
-    }
-  };
 
   const iconButtonClassName =
     'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-light dark:text-muted-dark hover:bg-surface-light dark:hover:bg-surface-dark hover:text-primary-light dark:hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary-light/30 dark:focus:ring-white/20';
@@ -813,7 +1087,7 @@ const HmeListItem = (props: {
           <button
             type="button"
             className={iconButtonClassName}
-            onClick={onCopyClick}
+            onClick={copy}
             title={isCopied ? 'Copied' : 'Copy address'}
             aria-label={isCopied ? 'Copied' : 'Copy address'}
           >
@@ -822,12 +1096,12 @@ const HmeListItem = (props: {
           <button
             type="button"
             className={iconButtonClassName}
-            onClick={onAutofillClick}
-            disabled={isAutofillSubmitting}
+            onClick={autofill}
+            disabled={isAutofilling}
             title="Autofill address"
             aria-label="Autofill address"
           >
-            {isAutofillSubmitting ? (
+            {isAutofilling ? (
               <LoadingIndicator label="Autofilling address" />
             ) : (
               <FontAwesomeIcon icon={faCheck} />
@@ -847,6 +1121,11 @@ const HmeListItem = (props: {
           </button>
         </div>
       </div>
+      <StatusMessage
+        message={addressActionFeedbackMessage(feedback)}
+        isError={feedback?.kind === 'error'}
+        className="px-3 pb-2"
+      />
       {props.isExpanded && (
         <div className="border-t border-line-light dark:border-line-dark bg-surface-light dark:bg-surface-dark p-3">
           <HmeDetails
@@ -904,6 +1183,20 @@ const HmeManager = (props: {
   const [fetchCount, setFetchCount] = useState(0);
   const [searchPrompt, setSearchPrompt] = useState<string>();
   const [expandedHmeId, setExpandedHmeId] = useState<string>();
+
+  // Whitespace alone is not a search.
+  const searchQuery = searchPrompt?.trim() ?? '';
+  const searchIndex = useMemo(
+    () => fetchedHmeEmails && createHmeSearchIndex(fetchedHmeEmails),
+    [fetchedHmeEmails]
+  );
+  const searchResults = useMemo(
+    () =>
+      searchQuery && searchIndex
+        ? searchIndex.search(searchQuery).map((result) => result.item)
+        : undefined,
+    [searchIndex, searchQuery]
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -998,8 +1291,7 @@ const HmeManager = (props: {
   };
 
   const hmeListGrid = (fetchedHmeEmails: HmeEmail[]) => {
-    const hmeEmails =
-      searchHmeEmails(searchPrompt || '', fetchedHmeEmails) || fetchedHmeEmails;
+    const hmeEmails = searchResults ?? fetchedHmeEmails;
 
     const searchBox = (
       <div className="relative">
@@ -1021,7 +1313,7 @@ const HmeManager = (props: {
 
     const noSearchResult = (
       <div className="rounded-xl border border-dashed border-line-light p-6 text-center text-sm text-muted-light dark:border-line-dark dark:text-muted-dark">
-        No addresses match &quot;{searchPrompt}&quot;
+        No addresses match &quot;{searchQuery}&quot;
       </div>
     );
 
@@ -1033,7 +1325,7 @@ const HmeManager = (props: {
           </div>
           <div className="space-y-2 px-3 pt-3 pb-3">
             {refreshNotice}
-            {hmeEmails.length === 0 && searchPrompt
+            {hmeEmails.length === 0 && searchQuery
               ? noSearchResult
               : hmeEmails.map((hme) => (
                   <HmeListItem
@@ -1231,15 +1523,43 @@ const SELECT_FWD_TO_SIGNED_OUT_CTA_COPY =
 
 const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
   const { onSessionExpired } = props;
-  const [selectedFwdToEmail, setSelectedFwdToEmail] = useState<string>();
+  // The address saved on iCloud, and the one the user picked but has not
+  // saved yet. Loaded lists only update the saved address, so that they do
+  // not undo the user's pick.
+  const [savedFwdToEmail, setSavedFwdToEmail] = useState<string>();
+  const [pickedFwdToEmail, setPickedFwdToEmail] = useState<string>();
   const [fwdToEmails, setFwdToEmails] = useState<string[]>();
   const [isFetching, setIsFetching] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSaved, setIsSaved] = useState(false);
   const [listHmeError, setListHmeError] = useState<string>();
   const [updateFwdToError, setUpdateFwdToError] = useState<string>();
   const [isUnreachable, setIsUnreachable] = useState(false);
   const [clientState, setClientState, isClientStateLoading] =
     useBrowserStorageState('clientState', undefined);
+  const isMountedRef = useIsMountedRef();
+  const savedTimeoutRef = useRef<number>();
+
+  useEffect(() => () => window.clearTimeout(savedTimeoutRef.current), []);
+
+  const showSaved = (isShown: boolean) => {
+    window.clearTimeout(savedTimeoutRef.current);
+    setIsSaved(isShown);
+    if (isShown) {
+      savedTimeoutRef.current = window.setTimeout(
+        () => setIsSaved(false),
+        FEEDBACK_DURATION_MS
+      );
+    }
+  };
+
+  // A pick that is no longer offered falls back to the saved address.
+  const selectedFwdToEmail =
+    pickedFwdToEmail !== undefined && fwdToEmails?.includes(pickedFwdToEmail)
+      ? pickedFwdToEmail
+      : savedFwdToEmail;
+  const hasUnsavedChange =
+    selectedFwdToEmail !== undefined && selectedFwdToEmail !== savedFwdToEmail;
 
   useEffect(() => {
     let isMounted = true;
@@ -1268,7 +1588,7 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
         if (stored) {
           cached = withLocalChangesSince(mark, client, stored);
           setFwdToEmails(cached.forwardToEmails);
-          setSelectedFwdToEmail(cached.selectedForwardTo);
+          setSavedFwdToEmail(cached.selectedForwardTo);
           setIsFetching(false);
         }
 
@@ -1308,7 +1628,7 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
               ? prevState
               : result.forwardToEmails
           );
-          setSelectedFwdToEmail(result.selectedForwardTo);
+          setSavedFwdToEmail(result.selectedForwardTo);
         }
       } catch (e) {
         if (!isMounted) return;
@@ -1332,40 +1652,52 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
-    setIsSubmitting(true);
+    if (isSubmitting) return;
+
     setUpdateFwdToError(undefined);
+    showSaved(false);
     if (clientState === undefined) {
       console.error('onSelectedFwdToSubmit: clientState is undefined');
       setUpdateFwdToError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-    } else if (selectedFwdToEmail) {
-      try {
-        const client = new ICloudClient(
-          clientState.setupUrl,
-          clientState.webservices,
-          clientState
-        );
-        const pms = new PremiumMailSettings(client);
-        await pms.updateForwardToHme(selectedFwdToEmail);
-        // A list that loaded during the update may have shown the old address.
-        setSelectedFwdToEmail(selectedFwdToEmail);
-        updateCachedHmeList(
-          client,
-          setCachedForwardTo(selectedFwdToEmail)
-        ).catch(console.debug);
-      } catch (e) {
-        if (isAuthError(e)) {
-          onSessionExpired();
-        } else {
-          setUpdateFwdToError(toUserMessage(e));
-        }
-      }
-    } else {
-      setUpdateFwdToError('No Forward To address has been selected.');
+      return;
     }
-    setIsSubmitting(false);
+    if (!selectedFwdToEmail) {
+      setUpdateFwdToError('No Forward To address has been selected.');
+      return;
+    }
+
+    const fwdToEmail = selectedFwdToEmail;
+    setIsSubmitting(true);
+    try {
+      const client = new ICloudClient(
+        clientState.setupUrl,
+        clientState.webservices,
+        clientState
+      );
+      const pms = new PremiumMailSettings(client);
+      await pms.updateForwardToHme(fwdToEmail);
+      updateCachedHmeList(client, setCachedForwardTo(fwdToEmail)).catch(
+        console.debug
+      );
+      if (!isMountedRef.current) return;
+      // A list that loaded during the update may have shown the old address.
+      setSavedFwdToEmail(fwdToEmail);
+      setPickedFwdToEmail(undefined);
+      showSaved(true);
+    } catch (e) {
+      if (!isMountedRef.current) return;
+      if (isAuthError(e)) {
+        onSessionExpired();
+      } else {
+        setUpdateFwdToError(toUserMessage(e));
+      }
+    } finally {
+      if (isMountedRef.current) setIsSubmitting(false);
+    }
   };
 
-  if (isFetching) {
+  // Once addresses are shown, reloading them keeps them on screen.
+  if (isFetching && fwdToEmails === undefined) {
     return (
       <div className="flex min-h-[120px] items-center justify-center">
         <LoadingIndicator label="Loading forwarding addresses" />
@@ -1392,7 +1724,10 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
               key={fwdToEmail}
             >
               <input
-                onChange={() => setSelectedFwdToEmail(fwdToEmail)}
+                onChange={() => {
+                  setPickedFwdToEmail(fwdToEmail);
+                  showSaved(false);
+                }}
                 checked={isSelected}
                 id={`radio-${key}`}
                 type="radio"
@@ -1409,10 +1744,15 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
       </div>
       <LoadingButton
         loading={isSubmitting}
+        disabled={!hasUnsavedChange}
         className="mx-3 mb-3 mt-3 min-h-[40px] w-[calc(100%-1.5rem)] rounded-lg px-4 py-2 text-sm"
       >
         Save changes
       </LoadingButton>
+      <StatusMessage
+        message={isSaved ? 'Saved' : undefined}
+        className="-mt-1 px-3 pb-3"
+      />
       {isUnreachable && <ErrorMessage>{ICLOUD_UNREACHABLE_COPY}</ErrorMessage>}
       {updateFwdToError && <ErrorMessage>{updateFwdToError}</ErrorMessage>}
     </form>
@@ -1511,7 +1851,10 @@ const Options = (props: {
           </div>
         </SettingsSection>
         {props.client && props.signOutCallback && (
-          <SettingsSection title="Account">
+          <SettingsSection
+            title="Account"
+            description="Signs you out of iCloud in this browser, not just this extension."
+          >
             <div className="p-1">
               <SignOutButton
                 callback={props.signOutCallback}
