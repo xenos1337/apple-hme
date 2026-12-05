@@ -13,14 +13,14 @@ export type PopupAction =
   | AuthenticatedAction
   | AuthenticatedAndManagingAction;
 
-type GenericTranstitions<Actions extends PopupAction> = {
+type GenericTransitions<Actions extends PopupAction> = {
   [key in Actions]: PopupState;
 };
 
-type SignedOutTransitions = GenericTranstitions<SignedOutAction>;
-type AuthenticatedTransitions = GenericTranstitions<AuthenticatedAction>;
+type SignedOutTransitions = GenericTransitions<SignedOutAction>;
+type AuthenticatedTransitions = GenericTransitions<AuthenticatedAction>;
 type AuthenticatedAndManagingTransition =
-  GenericTranstitions<AuthenticatedAndManagingAction>;
+  GenericTransitions<AuthenticatedAndManagingAction>;
 
 type Transitions = {
   [PopupState.SignedOut]: SignedOutTransitions;

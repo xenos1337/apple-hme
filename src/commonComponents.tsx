@@ -38,10 +38,6 @@ export const LoadingIndicator = (props: {
   );
 };
 
-// Keep the old name available while all popup loading states move to the
-// shared indicator.
-export const Spinner = LoadingIndicator;
-
 export const LoadingButton = (
   props: {
     loading: boolean;
@@ -135,7 +131,9 @@ export const Link = (
   const { className, children, ...restProps } = props;
   return (
     <a
-      className={`text-primary-light dark:text-blue-400 hover:text-actionHover-light dark:hover:text-blue-300 underline-offset-4 hover:underline ${className}`}
+      className={`text-primary-light dark:text-blue-400 hover:text-actionHover-light dark:hover:text-blue-300 underline-offset-4 hover:underline ${
+        className ?? ''
+      }`}
       target="_blank"
       rel="noreferrer"
       {...restProps}

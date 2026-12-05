@@ -1,13 +1,8 @@
 import browser from 'webextension-polyfill';
 
 export enum MessageType {
-  Autofill,
-  GenerateRequest,
-  GenerateResponse,
-  ReservationRequest,
-  ReservationResponse,
-  ActiveInputElementWrite,
-  StoreXPath,
+  // Keep the numeric value stable for already-injected content scripts.
+  Autofill = 0,
 }
 
 export type Message<T> = {
@@ -15,37 +10,9 @@ export type Message<T> = {
   data: T;
 };
 
-export type AutofillData = {
-  inputElementXPath?: string;
-} & ({ data: string; loading?: false } | { loading: true; data?: never });
-
-export type ReservationRequestData = {
-  hme: string;
-  label: string;
-  elementId: string;
-  inputElementXPath: string;
-};
-
-export type GenerationResponseData = {
-  hme?: string;
-  elementId: string;
-  error?: string;
-};
-
-export type ActiveInputElementWriteData = {
-  text: string;
-  copyToClipboard: boolean;
-  targetElementXPath?: string;
-};
-
-export type ReservationResponseData = GenerationResponseData & {
-  inputElementXPath?: string;
-};
-
-export type StoreXPathData = {
-  hme: string;
-  xpath: string;
-};
+export type AutofillData =
+  | { data: string; loading?: false }
+  | { loading: true; data?: never };
 
 type SendMessageToTabOptions = {
   frameId?: number;

@@ -37,12 +37,7 @@ import ICloudClient, {
   PremiumMailSettings,
 } from '../../iCloudClient';
 import { MessageType, sendMessageToTab } from '../../messages';
-import {
-  DEFAULT_STORE,
-  getBrowserStorageValue,
-  setBrowserStorageValue,
-  Store,
-} from '../../storage';
+import { DEFAULT_STORE, setBrowserStorageValue, Store } from '../../storage';
 import './Popup.css';
 
 import Fuse from 'fuse.js';
@@ -54,7 +49,7 @@ import {
   CONTEXT_MENU_ITEM_ID,
   SIGNED_OUT_CTA_COPY,
 } from '../Background/constants';
-import { PopupState, STATE_MACHINE_TRANSITIONS } from './stateMachine';
+import { PopupState } from './stateMachine';
 import {
   clearHmeListCache,
   getCachedHmeList,
@@ -157,7 +152,6 @@ const ReservationResult = (props: { hme: HmeEmail }) => {
   const onAutofillClick = async () => {
     await sendMessageToTab(MessageType.Autofill, {
       data: props.hme.hme,
-      inputElementXPath: props.hme.inputElementXPath,
     });
   };
 
@@ -260,11 +254,7 @@ const SignOutButton = (props: {
 
 const DEFAULT_HME_NOTE = 'Generated with Apple Hide My Email extension';
 
-const HmeGenerator = (props: {
-  callback: (action: 'MANAGE' | 'SIGN_OUT') => void;
-  signOutCallback: () => void;
-  client: ICloudClient;
-}) => {
+const HmeGenerator = (props: { client: ICloudClient }) => {
   const [hmeEmail, setHmeEmail] = useState<string>();
   const [hmeError, setHmeError] = useState<string>();
 
@@ -464,7 +454,6 @@ const HmeDetails = (props: {
 }) => {
   const [isActivateSubmitting, setIsActivateSubmitting] = useState(false);
   const [isDeleteSubmitting, setIsDeleteSubmitting] = useState(false);
-  const [storedXPath, setStoredXPath] = useState<string>();
   const [error, setError] = useState<string>();
 
   // Reset the error and the loaders when a new HME prop is passed to this component
@@ -472,7 +461,6 @@ const HmeDetails = (props: {
     setError(undefined);
     setIsActivateSubmitting(false);
     setIsDeleteSubmitting(false);
-    getBrowserStorageValue(`hme_xpath_${props.hme.hme}`).then(setStoredXPath);
   }, [props.hme]);
 
   const onActivationClick = async () => {
@@ -512,7 +500,6 @@ const HmeDetails = (props: {
   const onAutofillClick = async () => {
     await sendMessageToTab(MessageType.Autofill, {
       data: props.hme.hme,
-      inputElementXPath: storedXPath,
     });
   };
 
@@ -630,24 +617,12 @@ const HmeListItem = (props: {
   activationCallback: () => void;
   deletionCallback: () => void;
 }) => {
-  const [storedXPath, setStoredXPath] = useState<string>();
   const [isCopied, setIsCopied] = useState(false);
   const [isAutofillSubmitting, setIsAutofillSubmitting] = useState(false);
 
   useEffect(() => {
-    let isMounted = true;
     setIsCopied(false);
-    setStoredXPath(props.hme.inputElementXPath);
-    getBrowserStorageValue(`hme_xpath_${props.hme.hme}`)
-      .then((value) => {
-        if (isMounted && typeof value === 'string') setStoredXPath(value);
-      })
-      .catch(console.debug);
-
-    return () => {
-      isMounted = false;
-    };
-  }, [props.hme.hme, props.hme.inputElementXPath]);
+  }, [props.hme.hme]);
 
   const onCopyClick = async () => {
     try {
@@ -664,7 +639,6 @@ const HmeListItem = (props: {
     try {
       await sendMessageToTab(MessageType.Autofill, {
         data: props.hme.hme,
-        inputElementXPath: storedXPath,
       });
     } catch (e) {
       console.debug(e);
@@ -774,11 +748,7 @@ const HmeListItem = (props: {
   );
 };
 
-const HmeManager = (props: {
-  callback: (action: 'GENERATE' | 'SIGN_OUT') => void;
-  signOutCallback: () => void;
-  client: ICloudClient;
-}) => {
+const HmeManager = (props: { client: ICloudClient }) => {
   const [fetchedHmeEmails, setFetchedHmeEmails] = useState<HmeEmail[]>();
   const [hmeEmailsError, setHmeEmailsError] = useState<string>();
   const [isFetching, setIsFetching] = useState(true);
@@ -960,7 +930,6 @@ const constructClient = (clientState: Store['clientState']): ICloudClient => {
 
 const transitionToNextStateElement = (
   state: PopupState,
-  setState: (state: PopupState) => void,
   clientState: Store['clientState']
 ): ReactElement => {
   switch (state) {
@@ -968,30 +937,10 @@ const transitionToNextStateElement = (
       return <SignInInstructions />;
     }
     case PopupState.Authenticated: {
-      const handleAuthenticatedAction = (action: 'MANAGE' | 'SIGN_OUT') => {
-        setState(STATE_MACHINE_TRANSITIONS[state][action]);
-      };
-      const handleSignOut = () => handleAuthenticatedAction('SIGN_OUT');
-      return (
-        <HmeGenerator
-          callback={handleAuthenticatedAction}
-          signOutCallback={handleSignOut}
-          client={constructClient(clientState)}
-        />
-      );
+      return <HmeGenerator client={constructClient(clientState)} />;
     }
     case PopupState.AuthenticatedAndManaging: {
-      const handleManagingAction = (action: 'GENERATE' | 'SIGN_OUT') => {
-        setState(STATE_MACHINE_TRANSITIONS[state][action]);
-      };
-      const handleSignOut = () => handleManagingAction('SIGN_OUT');
-      return (
-        <HmeManager
-          callback={handleManagingAction}
-          signOutCallback={handleSignOut}
-          client={constructClient(clientState)}
-        />
-      );
+      return <HmeManager client={constructClient(clientState)} />;
     }
     default: {
       const exhaustivenessCheck: never = state;
@@ -1415,11 +1364,7 @@ const Popup = () => {
 
   const renderActiveView = () => {
     if (!isAuthenticated) {
-      return transitionToNextStateElement(
-        PopupState.SignedOut,
-        setState,
-        clientState
-      );
+      return transitionToNextStateElement(PopupState.SignedOut, clientState);
     }
 
     if (activeView === 'settings') {
@@ -1430,7 +1375,6 @@ const Popup = () => {
       activeView === 'generator'
         ? PopupState.Authenticated
         : PopupState.AuthenticatedAndManaging,
-      setState,
       clientState
     );
   };

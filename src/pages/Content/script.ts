@@ -1,28 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import browser from 'webextension-polyfill';
-import {
-  ActiveInputElementWriteData,
-  AutofillData,
-  Message,
-  MessageType,
-} from '../../messages';
+import { AutofillData, Message, MessageType } from '../../messages';
 import { getBrowserStorageValue, setBrowserStorageValue } from '../../storage';
-
-const getElementByXPath = (xpath: string): Element | null => {
-  try {
-    const result = document.evaluate(
-      xpath,
-      document,
-      null,
-      XPathResult.FIRST_ORDERED_NODE_TYPE,
-      null
-    );
-    return result.singleNodeValue as Element;
-  } catch (e) {
-    console.error('Error finding element by XPath:', e);
-    return null;
-  }
-};
 
 const LOADING_OVERLAY_ATTRIBUTE = 'data-apple-hme-loading-overlay';
 const CONTENT_SCRIPT_VERSION_KEY = '__appleHideMyEmailContentScriptVersion';
@@ -94,17 +73,7 @@ const showLoadingOverlay = (targetElement: HTMLInputElement): void => {
   };
 };
 
-const getAutofillTarget = async (
-  inputElementXPath?: string
-): Promise<HTMLInputElement | null> => {
-  if (inputElementXPath) {
-    const xpathTarget = getElementByXPath(inputElementXPath);
-    if (xpathTarget instanceof HTMLInputElement) {
-      autofillTarget = xpathTarget;
-      return xpathTarget;
-    }
-  }
-
+const getAutofillTarget = async (): Promise<HTMLInputElement | null> => {
   if (autofillTarget?.isConnected) {
     return autofillTarget;
   }
@@ -113,7 +82,7 @@ const getAutofillTarget = async (
   if (activeElement instanceof HTMLInputElement) {
     autofillTarget = activeElement;
   } else {
-    const storageKey = `hme_target_${browser.runtime.id}`;
+    const storageKey = `hme_target_${browser.runtime.id}` as const;
     const storedTargetId = await getBrowserStorageValue(storageKey);
     if (typeof storedTargetId === 'string') {
       const storedTarget = document.getElementById(storedTargetId);
@@ -127,7 +96,7 @@ const getAutofillTarget = async (
     return null;
   }
 
-  const storageKey = `hme_target_${browser.runtime.id}`;
+  const storageKey = `hme_target_${browser.runtime.id}` as const;
   if (!autofillTarget.id) {
     autofillTarget.id = `hme-input-${uuidv4()}`;
   }
@@ -164,64 +133,16 @@ export default async function main(): Promise<void> {
     const message = uncastedMessage as Message<unknown>;
 
     switch (message.type) {
-      case MessageType.ActiveInputElementWrite:
-        {
-          const {
-            data: { text, copyToClipboard },
-          } = message as Message<ActiveInputElementWriteData>;
-
-          (async () => {
-            let targetElement: HTMLInputElement | null = null;
-
-            // Try to get the stored XPath
-            const storageKey = `hme_xpath_${browser.runtime.id}`;
-            const xpath = await getBrowserStorageValue(storageKey);
-
-            if (xpath) {
-              const element = getElementByXPath(xpath as string);
-              if (element && element instanceof HTMLInputElement) {
-                targetElement = element;
-              }
-              // Clear the stored XPath after using it
-              await browser.storage.local.remove(storageKey);
-            }
-
-            if (!targetElement) {
-              // Fallback to active element if no right-clicked element is found
-              const { activeElement } = document;
-              if (
-                !activeElement ||
-                !(activeElement instanceof HTMLInputElement)
-              ) {
-                return;
-              }
-              targetElement = activeElement;
-            }
-
-            targetElement.value = text;
-            targetElement.dispatchEvent(new Event('input', { bubbles: true }));
-            targetElement.dispatchEvent(new Event('change', { bubbles: true }));
-
-            if (copyToClipboard) {
-              await navigator.clipboard.writeText(text);
-            }
-          })().catch(console.error);
-        }
-        break;
       case MessageType.Autofill:
         {
-          const {
-            data: text,
-            loading,
-            inputElementXPath,
-          } = message.data as AutofillData;
+          const { data: text, loading } = message.data as AutofillData;
 
           (async () => {
             if (!loading) {
               removeLoadingOverlay();
             }
 
-            const targetElement = await getAutofillTarget(inputElementXPath);
+            const targetElement = await getAutofillTarget();
             if (!targetElement) return;
 
             targetElement.focus();

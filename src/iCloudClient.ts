@@ -196,7 +196,6 @@ export type HmeEmail = {
   note: string;
   createTimestamp: number;
   recipientMailId: string;
-  inputElementXPath?: string;
 };
 
 type RawHmeEmail = Omit<HmeEmail, 'forwardToEmail'> & {

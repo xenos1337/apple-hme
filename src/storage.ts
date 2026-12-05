@@ -30,14 +30,13 @@ export type Store = {
   theme: 'light' | 'dark' | 'system';
   hmeListCache?: HmeListCache;
 } & {
-  [K in `hme_xpath_${string}`]?: string;
-} & {
   [K in `hme_target_${string}`]?: string;
-} & {
-  [key: string]: unknown;
 };
 
-export const DEFAULT_STORE = {
+export const DEFAULT_STORE: Pick<
+  Store,
+  'popupState' | 'clientState' | 'iCloudHmeOptions' | 'theme'
+> = {
   popupState: PopupState.SignedOut,
   iCloudHmeOptions: {
     autofill: {
@@ -51,7 +50,6 @@ export const DEFAULT_STORE = {
 export async function getBrowserStorageValue<K extends keyof Store>(
   key: K
 ): Promise<Store[K]>;
-export async function getBrowserStorageValue(key: string): Promise<unknown>;
 export async function getBrowserStorageValue(key: string): Promise<unknown> {
   const store = await browser.storage.local.get(key);
   return store[key];
@@ -60,10 +58,6 @@ export async function getBrowserStorageValue(key: string): Promise<unknown> {
 export async function setBrowserStorageValue<K extends keyof Store>(
   key: K,
   value: Store[K]
-): Promise<void>;
-export async function setBrowserStorageValue(
-  key: string,
-  value: unknown
 ): Promise<void>;
 export async function setBrowserStorageValue(
   key: string,

@@ -5,14 +5,7 @@ import ICloudClient, {
   DEFAULT_SETUP_URL,
   PremiumMailSettings,
 } from '../../iCloudClient';
-import {
-  AutofillData,
-  Message,
-  MessageType,
-  ReservationRequestData,
-  sendMessageToTab,
-  StoreXPathData,
-} from '../../messages';
+import { AutofillData, MessageType, sendMessageToTab } from '../../messages';
 import {
   DEFAULT_STORE,
   getBrowserStorageValue,
@@ -62,8 +55,12 @@ const authenticateClient = async (client: ICloudClient): Promise<boolean> => {
 };
 
 const performDeauthSideEffects = () => {
-  setBrowserStorageValue('popupState', DEFAULT_STORE.popupState);
-  setBrowserStorageValue('clientState', DEFAULT_STORE.clientState);
+  setBrowserStorageValue('popupState', DEFAULT_STORE.popupState).catch(
+    console.debug
+  );
+  setBrowserStorageValue('clientState', DEFAULT_STORE.clientState).catch(
+    console.debug
+  );
   clearHmeListCache().catch(console.debug);
 
   browser.contextMenus
@@ -99,98 +96,6 @@ const performAuthSideEffects = (
       })
       .catch(console.debug);
 };
-
-// ===== Message handling =====
-
-browser.runtime.onMessage.addListener(async (uncastedMessage: unknown) => {
-  const message = uncastedMessage as Message<unknown>;
-
-  switch (message.type) {
-    case MessageType.GenerateRequest:
-      {
-        const deauthCallback = async () => {
-          await sendMessageToTab(MessageType.GenerateResponse, {
-            error: SIGNED_OUT_CTA_COPY,
-            elementId,
-          });
-          performDeauthSideEffects();
-        };
-
-        const elementId = message.data;
-
-        const clientState = await getBrowserStorageValue('clientState');
-        if (clientState === undefined) {
-          await deauthCallback();
-          break;
-        }
-
-        const client = new ICloudClient(
-          clientState.setupUrl,
-          clientState.webservices,
-          clientState
-        );
-        const isClientAuthenticated = await authenticateClient(client);
-        if (!isClientAuthenticated) {
-          await deauthCallback();
-          break;
-        }
-
-        try {
-          const pms = new PremiumMailSettings(client);
-          const hme = await pms.generateHme();
-          await sendMessageToTab(MessageType.GenerateResponse, {
-            hme,
-            elementId,
-          });
-        } catch (e) {
-          await sendMessageToTab(MessageType.GenerateResponse, {
-            error: e.toString(),
-            elementId,
-          });
-        }
-      }
-      break;
-    case MessageType.ReservationRequest:
-      {
-        const { hme, label, elementId, inputElementXPath } =
-          message.data as ReservationRequestData;
-        const client = await constructClient();
-        // Given that the reservation step happens shortly after
-        // the generation step, it is safe to assume that the client's
-        // auth state has been recently validated. Hence, we are
-        // skipping token validation.
-        try {
-          const pms = new PremiumMailSettings(client);
-          const reservedHme = await pms.reserveHme(hme, label);
-          persistClientState(client);
-          await sendMessageToTab(MessageType.ReservationResponse, {
-            hme,
-            elementId,
-            inputElementXPath,
-          });
-          // Store the XPath in the HmeEmail object for later use
-          await setBrowserStorageValue(
-            `hme_xpath_${reservedHme.hme}`,
-            inputElementXPath
-          );
-        } catch (e) {
-          await sendMessageToTab(MessageType.ReservationResponse, {
-            error: e.toString(),
-            elementId,
-          });
-        }
-      }
-      break;
-    case MessageType.StoreXPath:
-      {
-        const { hme, xpath } = message.data as StoreXPathData;
-        await setBrowserStorageValue(`hme_xpath_${hme}`, xpath);
-      }
-      break;
-    default:
-      break;
-  }
-});
 
 // ===== Context menu =====
 
@@ -395,7 +300,27 @@ browser.runtime.onInstalled.addListener(
     const userguideUrl = browser.runtime.getURL('userguide.html');
 
     if (details.reason === 'install') {
-      chrome.tabs.create({ url: userguideUrl }).then(console.debug);
+      browser.tabs.create({ url: userguideUrl }).catch(console.debug);
+    }
+  }
+);
+
+// Older versions stored per-address XPaths under `hme_xpath_*` keys. They are
+// no longer used, so remove them once after an update.
+const removeStaleXPathKeys = async () => {
+  const store = await browser.storage.local.get(null);
+  const staleKeys = Object.keys(store).filter((key) =>
+    key.startsWith('hme_xpath_')
+  );
+  if (staleKeys.length > 0) {
+    await browser.storage.local.remove(staleKeys);
+  }
+};
+
+browser.runtime.onInstalled.addListener(
+  (details: browser.Runtime.OnInstalledDetailsType) => {
+    if (details.reason === 'update') {
+      removeStaleXPathKeys().catch(console.debug);
     }
   }
 );
