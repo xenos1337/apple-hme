@@ -10,9 +10,12 @@ export type Message<T> = {
   data: T;
 };
 
+// Errors are signalled without any text so that no error details ever reach
+// the page; the background informs the user through a notification instead.
 export type AutofillData =
-  | { data: string; loading?: false }
-  | { loading: true; data?: never };
+  | { loading: true; data?: never; error?: never }
+  | { data: string; loading?: false; error?: never }
+  | { error: true; loading?: false; data?: never };
 
 type SendMessageToTabOptions = {
   frameId?: number;

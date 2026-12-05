@@ -10,3 +10,7 @@ export const LOADING_COPY = 'Apple Hide My Email — Loading...';
 export const SIGNED_IN_CTA_COPY = 'Generate and reserve Hide My Email address';
 export const NOTIFICATION_MESSAGE_COPY = 'Apple Hide My Email is ready to use!';
 export const NOTIFICATION_TITLE_COPY = 'Apple Hide My Email';
+export const SIGNED_OUT_NOTIFICATION_COPY =
+  'Sign in to iCloud to create Hide My Email addresses.';
+export const AUTOFILL_ERROR_NOTIFICATION_COPY =
+  "Couldn't create a Hide My Email address. Please try again.";

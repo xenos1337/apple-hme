@@ -135,32 +135,33 @@ export default async function main(): Promise<void> {
     switch (message.type) {
       case MessageType.Autofill:
         {
-          const { data: text, loading } = message.data as AutofillData;
+          const autofillData = message.data as AutofillData;
 
           (async () => {
-            if (!loading) {
+            if (!autofillData.loading) {
               removeLoadingOverlay();
             }
+
+            // Leave the input untouched on failure; the background notifies the user.
+            if (autofillData.error) return;
 
             const targetElement = await getAutofillTarget();
             if (!targetElement) return;
 
             targetElement.focus();
 
-            if (loading) {
+            if (autofillData.loading) {
               showLoadingOverlay(targetElement);
               return;
             }
 
+            const text = autofillData.data;
             targetElement.value = text;
             targetElement.dispatchEvent(new Event('input', { bubbles: true }));
             targetElement.dispatchEvent(new Event('change', { bubbles: true }));
 
-            // Copy successful generated addresses to the clipboard for convenience.
-            if (text.includes('@privaterelay.appleid.com')) {
-              // Copy to clipboard for convenience
-              navigator.clipboard.writeText(text).catch(console.error);
-            }
+            // Copy the generated address to the clipboard for convenience.
+            navigator.clipboard.writeText(text).catch(console.error);
           })().catch(console.error);
         }
         break;

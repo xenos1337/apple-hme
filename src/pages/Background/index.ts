@@ -14,12 +14,14 @@ import {
   Store,
 } from '../../storage';
 import {
+  AUTOFILL_ERROR_NOTIFICATION_COPY,
   CONTEXT_MENU_ITEM_ID,
   LOADING_COPY,
   NOTIFICATION_MESSAGE_COPY,
   NOTIFICATION_TITLE_COPY,
   SIGNED_IN_CTA_COPY,
   SIGNED_OUT_CTA_COPY,
+  SIGNED_OUT_NOTIFICATION_COPY,
 } from './constants';
 import { clearHmeListCache } from '../../hmeCache';
 
@@ -54,6 +56,17 @@ const authenticateClient = async (client: ICloudClient): Promise<boolean> => {
   return isAuthenticated;
 };
 
+const notify = (message: string): void => {
+  browser.notifications
+    .create({
+      type: 'basic',
+      title: NOTIFICATION_TITLE_COPY,
+      message,
+      iconUrl: 'icon-128.png',
+    })
+    .catch(console.debug);
+};
+
 const performDeauthSideEffects = () => {
   setBrowserStorageValue('popupState', DEFAULT_STORE.popupState).catch(
     console.debug
@@ -86,15 +99,7 @@ const performAuthSideEffects = (
     })
     .catch(console.debug);
 
-  notification &&
-    browser.notifications
-      .create({
-        type: 'basic',
-        title: NOTIFICATION_TITLE_COPY,
-        message: NOTIFICATION_MESSAGE_COPY,
-        iconUrl: 'icon-128.png',
-      })
-      .catch(console.debug);
+  notification && notify(NOTIFICATION_MESSAGE_COPY);
 };
 
 // ===== Context menu =====
@@ -172,60 +177,44 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 
   const messageOptions = { frameId: info.frameId };
+  const sendAutofillMessage = (data: AutofillData) =>
+    sendMessageToTab(MessageType.Autofill, data, tab, messageOptions);
 
   // Show loading state in the right input
-  await sendMessageToTab(
-    MessageType.Autofill,
-    {
-      loading: true,
-    } as AutofillData,
-    tab,
-    messageOptions
-  );
+  await sendAutofillMessage({ loading: true });
 
-  const serializedUrl = info.pageUrl || tab?.url;
-  const hostname = serializedUrl ? new URL(serializedUrl).hostname : '';
+  // Failures are reported through a notification only. The page merely learns
+  // that autofilling failed, so no error details can leak into it.
+  const reportFailure = async (notificationMessage: string) => {
+    notify(notificationMessage);
+    await sendAutofillMessage({ error: true }).catch(console.debug);
+  };
 
-  const client = await constructClient();
-  const isClientAuthenticated = await authenticateClient(client);
+  let hme: string;
+  try {
+    const serializedUrl = info.pageUrl || tab?.url;
+    const hostname = serializedUrl ? new URL(serializedUrl).hostname : '';
 
-  if (!isClientAuthenticated) {
-    await sendMessageToTab(
-      MessageType.Autofill,
-      {
-        data: SIGNED_OUT_CTA_COPY,
-      } as AutofillData,
-      tab,
-      messageOptions
-    );
-    performDeauthSideEffects();
+    const client = await constructClient();
+    const isClientAuthenticated = await authenticateClient(client);
+
+    if (!isClientAuthenticated) {
+      performDeauthSideEffects();
+      await reportFailure(SIGNED_OUT_NOTIFICATION_COPY);
+      return;
+    }
+
+    const pms = new PremiumMailSettings(client);
+    hme = await pms.generateHme();
+    await pms.reserveHme(hme, hostname);
+  } catch (e) {
+    console.error('Failed to generate and reserve a Hide My Email address', e);
+    await reportFailure(AUTOFILL_ERROR_NOTIFICATION_COPY);
     return;
   }
 
-  try {
-    const pms = new PremiumMailSettings(client);
-    const hme = await pms.generateHme();
-    await pms.reserveHme(hme, hostname);
-
-    // Send the generated email to the same input
-    await sendMessageToTab(
-      MessageType.Autofill,
-      {
-        data: hme,
-      } as AutofillData,
-      tab,
-      messageOptions
-    );
-  } catch (e) {
-    await sendMessageToTab(
-      MessageType.Autofill,
-      {
-        data: e.toString(),
-      } as AutofillData,
-      tab,
-      messageOptions
-    );
-  }
+  // Send the generated email to the same input
+  await sendAutofillMessage({ data: hme });
 });
 
 // ===== Non-blocking webrequest listeners (used for syncing the authentication state of the user) =====
