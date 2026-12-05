@@ -121,8 +121,7 @@ const SignInInstructions = (props: SignInInstructionsProps) => {
           </p>
           <p>
             Complete the full sign-in process, including{' '}
-            <span className="font-semibold">two-factor authentication</span> and{' '}
-            <span className="font-semibold">Trust This Browser</span>.
+            <span className="font-semibold">two-factor authentication</span>.
           </p>
         </div>
         <div
@@ -132,7 +131,8 @@ const SignInInstructions = (props: SignInInstructionsProps) => {
           <FontAwesomeIcon icon={faInfoCircle} className="mr-2 mt-1" />
           <div>
             <span className="font-semibold">Pro-tip:</span> Tick the{' '}
-            <span className="font-semibold">Keep me signed in</span> box.
+            <span className="font-semibold">Keep me signed in</span> box and
+            trust this browser so you stay signed in.
           </div>
         </div>
         {isFirefox && (
