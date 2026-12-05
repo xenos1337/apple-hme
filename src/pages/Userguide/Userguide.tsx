@@ -6,7 +6,11 @@ import {
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import React, { InputHTMLAttributes, useState } from 'react';
 import { isFirefox } from '../../browserUtils';
-import { Link, TitledComponent } from '../../commonComponents';
+import {
+  Link,
+  TEXT_INPUT_CLASS_NAME,
+  TitledComponent,
+} from '../../commonComponents';
 
 const Notice = (props: {
   title: string;
@@ -22,13 +26,13 @@ const Notice = (props: {
   return (
     <div
       className={`flex p-4 text-sm border rounded-xl shadow-sm dark:shadow-none ${colourPalette}`}
-      role={isAlert ? 'alert' : 'info'}
+      role="note"
     >
       <FontAwesomeIcon
         icon={isAlert ? faWarning : faInfoCircle}
         className="mr-2 mt-1"
       />
-      <span className="sr-only">Info</span>
+      <span className="sr-only">{isAlert ? 'Warning' : 'Info'}</span>
       <div className="space-y-1">
         <p className="font-semibold">{title}</p>
         {children}
@@ -44,11 +48,7 @@ const SignInInstructions = () => {
         <p>
           To setup this extension, you need to sign-in to your iCloud account
           from within the browser. Navigate to{' '}
-          <Link
-            href="https://icloud.com"
-            className="font-semibold"
-            aria-label="Go to iCloud.com"
-          >
+          <Link href="https://icloud.com" className="font-semibold">
             icloud.com
           </Link>{' '}
           and complete the full sign-in process, including the{' '}
@@ -59,6 +59,9 @@ const SignInInstructions = () => {
           <img
             src="./icloud-sign-in.webp"
             alt="Screenshots of the icloud.com sign-in flow"
+            width={3840}
+            height={1676}
+            className="mx-auto h-auto w-full max-w-full"
           />
         </div>
         <p>
@@ -72,7 +75,7 @@ const SignInInstructions = () => {
           <p>
             The extension won&apos;t work if you log-in to icloud.com from a tab
             within a container. Instead, you need to log-in from a{' '}
-            <i>default</i> tab that is not part of any container. Once logged
+            <em>default</em> tab that is not part of any container. Once logged
             in, the extension will work in any tab, whether it&apos;s part of a
             container or not.
           </p>
@@ -122,7 +125,7 @@ const AutofillableDemoInput = (props: {
         )}
       </label>
       <input
-        className="block w-full min-h-[42px] rounded-lg relative px-3 py-2 border border-line-light dark:border-line-dark placeholder-muted-light dark:placeholder-zinc-600 text-text-light dark:text-text-dark bg-control-light dark:bg-control-dark focus:outline-none focus:ring-2 focus:ring-primary-light/10 dark:focus:ring-white/10 focus:border-primary-light dark:focus:border-zinc-500 focus:z-10 sm:text-sm"
+        className={TEXT_INPUT_CLASS_NAME}
         defaultValue={autofillableInputValue}
         onInput={(e) =>
           setAutoFillableInputValue((e.target as HTMLInputElement).value)
@@ -154,7 +157,7 @@ const UsageInstructions = () => {
       <div className="space-y-2">
         <p>Try it yourself:</p>
         <div className="w-full max-w-md p-4 border rounded-xl bg-surface-light dark:bg-surface-dark border-line-light dark:border-line-dark shadow-sm dark:shadow-none">
-          <form className="space-y-2">
+          <form className="space-y-2" onSubmit={(e) => e.preventDefault()}>
             <AutofillableDemoInput
               label="Autofill via right-click context menu"
               inputAttributes={{
@@ -190,13 +193,10 @@ const TechnicalOverview = () => {
       <p>
         How does it work? At a high level, the extension interacts with the
         iCloud APIs by simulating the client behavior (i.e. the network
-        requests) of the{' '}
-        <Link href="https://icloud.com" aria-label="Go to iCloud.com">
-          icloud.com
-        </Link>{' '}
-        web app. For authentication, it relies on the icloud.com cookies that
-        have been stored in your browser following the sign-in flow outlined at
-        the top of this guide.
+        requests) of the <Link href="https://icloud.com">icloud.com</Link> web
+        app. For authentication, it relies on the icloud.com cookies that have
+        been stored in your browser following the sign-in flow outlined at the
+        top of this guide.
       </p>
       <p>
         How does it access the icloud.com cookies? The extension has{' '}
@@ -221,10 +221,7 @@ const TechnicalOverview = () => {
           password that you feed into the icloud.com sign-in form
         </span>
         . The source of the extension is{' '}
-        <Link
-          href="https://github.com/xenos1337/apple-hme"
-          aria-label="source code"
-        >
+        <Link href="https://github.com/xenos1337/apple-hme">
           publicly available on GitHub
         </Link>
         .
@@ -241,7 +238,7 @@ const TechnicalOverview = () => {
 
 const Userguide = () => {
   return (
-    <main className="w-9/12 max-w-4xl m-auto pt-12 pb-24 px-4 text-text-light dark:text-text-dark bg-background-light dark:bg-background-dark">
+    <main className="mx-auto w-full max-w-3xl pt-12 pb-24 px-4 text-text-light dark:text-text-dark bg-background-light dark:bg-background-dark">
       <TitledComponent title="Apple Hide My Email" subtitle="Quickstart guide">
         <div>
           <h3 className="font-bold text-lg mb-3">Sign-in to iCloud</h3>

@@ -2,11 +2,13 @@ import { faFirefoxBrowser } from '@fortawesome/free-brands-svg-icons';
 import {
   faBan,
   faCheck,
+  faChevronDown,
   faClipboard,
   faCog,
   faExternalLink,
   faInfoCircle,
   faList,
+  faPenToSquare,
   faPlus,
   faQuestionCircle,
   faRefresh,
@@ -29,10 +31,15 @@ import React, {
   useState,
 } from 'react';
 import {
+  buttonClassName,
   ErrorMessage,
+  FOCUS_RING_CLASS_NAME,
+  ICON_BUTTON_CLASS_NAME,
+  INSET_FOCUS_RING_CLASS_NAME,
   Link,
   LoadingButton,
   LoadingIndicator,
+  TEXT_INPUT_CLASS_NAME,
   ThemeSwitch,
   TitledComponent,
 } from '../../commonComponents';
@@ -105,11 +112,7 @@ const SignInInstructions = (props: SignInInstructionsProps) => {
         <div className="space-y-2 text-pretty text-sm leading-5">
           <p>
             To use this extension, sign in to your iCloud account on{' '}
-            <Link
-              href="https://icloud.com"
-              className="font-semibold text-primary-light dark:text-blue-400"
-              aria-label="Go to iCloud.com"
-            >
+            <Link href="https://icloud.com" className="font-semibold">
               icloud.com
             </Link>
             .
@@ -122,28 +125,25 @@ const SignInInstructions = (props: SignInInstructionsProps) => {
         </div>
         <div
           className="flex p-3 text-sm border border-line-light dark:border-line-dark rounded-xl bg-surface-light dark:bg-surface-dark shadow-sm dark:shadow-none"
-          role="alert"
+          role="note"
         >
           <FontAwesomeIcon icon={faInfoCircle} className="mr-2 mt-1" />
-          <span className="sr-only">Info</span>
           <div>
             <span className="font-semibold">Pro-tip:</span> Tick the{' '}
-            <span className="font-semibold">Keep me signed in</span> box
+            <span className="font-semibold">Keep me signed in</span> box.
           </div>
         </div>
         {isFirefox && (
           <div
             className="flex p-3 text-sm border border-line-light dark:border-line-dark rounded-xl bg-surface-light dark:bg-surface-dark shadow-sm dark:shadow-none"
-            role="alert"
+            role="note"
           >
             <FontAwesomeIcon icon={faFirefoxBrowser} className="mr-2 mt-1" />
-            <span className="sr-only">Info</span>
             <div>
               If using{' '}
               <Link
                 href="https://support.mozilla.org/en-US/kb/containers"
-                className="font-semibold text-primary-light dark:text-blue-400"
-                aria-label="Firefox Multi-Account Containers docs"
+                className="font-semibold"
               >
                 Firefox Containers
               </Link>
@@ -156,21 +156,19 @@ const SignInInstructions = (props: SignInInstructionsProps) => {
             href={userguideUrl}
             target="_blank"
             rel="noreferrer"
-            className="w-full min-h-[42px] justify-center text-white bg-action-light hover:bg-actionHover-light dark:text-text-dark dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-2 focus:outline-none focus:ring-primary-light/30 dark:focus:ring-white/20 font-semibold rounded-lg px-5 py-2.5 text-center inline-flex items-center shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]"
-            aria-label="Help"
+            className={buttonClassName()}
           >
-            <FontAwesomeIcon icon={faQuestionCircle} className="mr-1" />
+            <FontAwesomeIcon icon={faQuestionCircle} />
             Help
           </a>
           <a
             href="https://icloud.com"
             target="_blank"
             rel="noreferrer"
-            className="w-full min-h-[42px] justify-center text-white bg-action-light hover:bg-actionHover-light dark:text-text-dark dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-2 focus:outline-none focus:ring-primary-light/30 dark:focus:ring-white/20 font-semibold rounded-lg px-5 py-2.5 text-center inline-flex items-center shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]"
-            aria-label="Go to iCloud.com"
+            className={buttonClassName()}
           >
-            <FontAwesomeIcon icon={faExternalLink} className="mr-1" /> Go to
-            icloud.com
+            <FontAwesomeIcon icon={faExternalLink} />
+            Go to icloud.com
           </a>
         </div>
         <LoadingButton
@@ -178,7 +176,7 @@ const SignInInstructions = (props: SignInInstructionsProps) => {
           loading={props.isChecking}
           onClick={props.onCheckAgain}
         >
-          <FontAwesomeIcon icon={faRefresh} className="mr-1" />
+          <FontAwesomeIcon icon={faRefresh} />
           Check again
         </LoadingButton>
         {props.isUnreachable && (
@@ -360,7 +358,9 @@ const ConfirmAction = (props: {
     setIsConfirming(false);
   };
 
+  // The trigger shows the progress of the action, so it takes the focus back.
   const confirm = () => {
+    focusTargetRef.current = 'trigger';
     setIsConfirming(false);
     props.onConfirm();
   };
@@ -441,8 +441,7 @@ const ReservationResult = (props: { hme: HmeEmail }) => {
     cardRef.current?.focus({ preventScroll: true });
   }, []);
 
-  const btnClassName =
-    'inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-action-light px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-transform hover:bg-actionHover-light active:scale-[0.96] focus:outline-none focus:ring-2 focus:ring-primary-light/30 dark:bg-action-dark dark:text-text-dark dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)] dark:hover:bg-actionHover-dark dark:focus:ring-white/20';
+  const btnClassName = buttonClassName();
 
   return (
     <div
@@ -478,16 +477,16 @@ const ReservationResult = (props: { hme: HmeEmail }) => {
       <div className="grid grid-cols-2 gap-2">
         <button type="button" className={btnClassName} onClick={copy}>
           <FontAwesomeIcon icon={faClipboard} />
-          Copy to clipboard
+          Copy
         </button>
         <button
           type="button"
           className={btnClassName}
           onClick={autofill}
-          disabled={isAutofilling}
+          aria-disabled={isAutofilling || undefined}
           aria-busy={isAutofilling || undefined}
         >
-          <FontAwesomeIcon icon={faCheck} />
+          <FontAwesomeIcon icon={faPenToSquare} />
           Autofill
         </button>
       </div>
@@ -499,23 +498,35 @@ const ReservationResult = (props: { hme: HmeEmail }) => {
   );
 };
 
+// A text button for secondary actions such as Retry. While busy, it stays
+// focusable and ignores clicks.
 const FooterButton = (
-  props: { label: string; icon: IconDefinition } & DetailedHTMLProps<
-    ButtonHTMLAttributes<HTMLButtonElement>,
-    HTMLButtonElement
+  props: {
+    label: string;
+    icon: IconDefinition;
+    busy?: boolean;
+  } & Omit<
+    DetailedHTMLProps<
+      ButtonHTMLAttributes<HTMLButtonElement>,
+      HTMLButtonElement
+    >,
+    'className' | 'disabled'
   >
 ) => {
-  const { label, icon, className, ...buttonProps } = props;
-
-  const defaultClassName =
-    'min-h-[40px] px-2 inline-flex items-center text-primary-light dark:text-blue-400 hover:text-actionHover-light dark:hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-primary-light/30 dark:focus:ring-white/20 rounded-md';
+  const { label, icon, busy, onClick, ...buttonProps } = props;
 
   return (
     <button
-      className={`${defaultClassName} ${className || ''}`}
+      type="button"
+      className={`press-scale inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-md px-2 font-semibold text-primary-light hover:text-actionHover-light aria-disabled:cursor-not-allowed aria-disabled:opacity-60 dark:text-blue-400 dark:hover:text-blue-300 ${FOCUS_RING_CLASS_NAME}`}
+      aria-disabled={busy || undefined}
+      aria-busy={busy || undefined}
       {...buttonProps}
+      onClick={(e) => {
+        if (!busy) onClick?.(e);
+      }}
     >
-      <FontAwesomeIcon icon={icon} className="mr-1" />
+      <FontAwesomeIcon icon={icon} />
       {label}
     </button>
   );
@@ -567,26 +578,27 @@ const SignOutButton = (props: {
     }
   };
 
-  const promptButtonClassName =
-    'min-h-[40px] rounded-lg px-3 text-sm font-semibold focus:outline-none focus:ring-2';
-
   return (
     <ConfirmAction
       prompt="Sign out of iCloud in this browser?"
       confirmLabel="Sign out"
-      confirmClassName={`${promptButtonClassName} text-white bg-red-600 hover:bg-red-700 dark:bg-red-950 dark:hover:bg-red-900 focus:ring-red-500/30 dark:focus:ring-red-500/20`}
-      cancelClassName={`${promptButtonClassName} border border-line-light bg-control-light text-text-light hover:bg-elevated-light focus:ring-primary-light/30 dark:border-line-dark dark:bg-control-dark dark:text-text-dark dark:hover:bg-elevated-dark dark:focus:ring-white/20`}
+      confirmClassName={buttonClassName({ variant: 'danger' })}
+      cancelClassName={buttonClassName({ variant: 'neutral' })}
       onConfirm={signOut}
     >
       {(requestConfirmation) => (
-        <FooterButton
-          className="popup-signout-button w-full min-h-[48px] justify-start rounded-lg px-3 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-inset focus:ring-red-500/30 disabled:cursor-not-allowed disabled:opacity-60 dark:focus:ring-red-400/30"
-          onClick={requestConfirmation}
-          disabled={isSigningOut}
+        <button
+          type="button"
+          className="flex min-h-[48px] w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-red-600 hover:bg-red-50 hover:text-red-700 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-red-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 dark:text-red-300 dark:hover:bg-[#3f1015] dark:hover:text-red-200 dark:focus-visible:outline-red-400"
+          onClick={() => {
+            if (!isSigningOut) requestConfirmation();
+          }}
+          aria-disabled={isSigningOut || undefined}
           aria-busy={isSigningOut || undefined}
-          label={isSigningOut ? 'Signing out…' : 'Sign out of iCloud'}
-          icon={faSignOut}
-        />
+        >
+          <FontAwesomeIcon icon={faSignOut} />
+          {isSigningOut ? 'Signing out…' : 'Sign out of iCloud'}
+        </button>
       )}
     </ConfirmAction>
   );
@@ -664,7 +676,10 @@ const HmeGenerator = (props: {
     getTabHost().catch(console.error);
   }, []);
 
+  const isRegenerateBusy = isEmailRefreshSubmitting || isUseSubmitting;
+
   const onEmailRefreshClick = async () => {
+    if (isRegenerateBusy) return;
     setReservedHme(undefined);
     setReserveError(undefined);
     await generateHmeEmail(props.client);
@@ -714,17 +729,17 @@ const HmeGenerator = (props: {
 
   const isReservationFormDisabled =
     !hmeEmail || isEmailRefreshSubmitting || hmeEmail === reservedHme?.hme;
-  // Inputs stay unchanged while the address is being reserved.
-  const areReservationInputsDisabled =
-    isReservationFormDisabled || isUseSubmitting;
+  // Inputs stay unchanged while the address is being reserved. They are made
+  // read-only rather than disabled, so that they keep the keyboard focus.
+  const areReservationInputsReadOnly = isUseSubmitting;
 
-  const reservationFormInputClassName =
-    'appearance-none rounded-lg relative block w-full min-h-[42px] px-3 py-2 border border-line-light dark:border-line-dark placeholder-muted-light dark:placeholder-zinc-600 text-text-light dark:text-text-dark bg-control-light dark:bg-control-dark focus:outline-none focus:border-primary-light dark:focus:border-zinc-500 focus:ring-2 focus:ring-primary-light/10 dark:focus:ring-white/10 focus:z-10 sm:text-sm';
   const regenerateLabel = hmeEmail ? 'Regenerate address' : 'Generate address';
+  const labelClassName = 'mb-1 block text-sm font-medium';
 
   return (
     <div className="flex min-h-full w-full items-center justify-center px-3 py-4">
       <div className="w-full max-w-sm">
+        <h2 className="sr-only">Create an address</h2>
         <TitledComponent
           title="Apple Hide My Email"
           subtitle={`Create an address for '${tabHost}'`}
@@ -732,30 +747,29 @@ const HmeGenerator = (props: {
         >
           <div className="text-center space-y-1">
             <div className="flex flex-col items-center gap-2">
-              <span className="flex min-h-[40px] max-w-full items-center justify-center gap-2 text-2xl font-semibold tracking-tight tabular-nums">
-                <span
-                  className="min-w-0 max-w-full truncate"
-                  aria-live="polite"
-                  aria-busy={isEmailRefreshSubmitting}
-                  title={hmeEmail || undefined}
-                >
-                  {isEmailRefreshSubmitting ? (
-                    <LoadingIndicator label="Generating an address" />
-                  ) : (
-                    hmeEmail || (
-                      <span className="text-base text-muted-light dark:text-muted-dark">
-                        Address unavailable
-                      </span>
-                    )
-                  )}
-                </span>
-              </span>
+              <p
+                className="flex min-h-[40px] max-w-full items-center justify-center break-all text-xl font-semibold leading-7 tracking-tight tabular-nums"
+                aria-live="polite"
+                aria-busy={isEmailRefreshSubmitting}
+              >
+                {isEmailRefreshSubmitting ? (
+                  <LoadingIndicator
+                    label="Generating an address"
+                    isLive={false}
+                  />
+                ) : (
+                  hmeEmail || (
+                    <span className="text-base text-muted-light dark:text-muted-dark">
+                      Address unavailable
+                    </span>
+                  )
+                )}
+              </p>
               <button
                 type="button"
-                className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-line-light bg-control-light px-3 text-sm font-medium text-primary-light shadow-sm transition-colors hover:bg-elevated-light hover:text-actionHover-light focus:outline-none focus:ring-2 focus:ring-primary-light/30 disabled:cursor-not-allowed disabled:opacity-60 dark:border-line-dark dark:bg-control-dark dark:text-blue-400 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.06)] dark:hover:bg-elevated-dark dark:hover:text-blue-300 dark:focus:ring-white/20"
+                className={`press-scale inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-zinc-300 bg-control-light px-3 text-sm font-medium text-primary-light shadow-sm hover:bg-zinc-100 hover:text-actionHover-light aria-disabled:cursor-not-allowed aria-disabled:opacity-60 dark:border-zinc-700 dark:bg-control-dark dark:text-blue-400 dark:shadow-none dark:hover:bg-zinc-800 dark:hover:text-blue-300 ${FOCUS_RING_CLASS_NAME}`}
                 onClick={onEmailRefreshClick}
-                disabled={isEmailRefreshSubmitting || isUseSubmitting}
-                aria-label={regenerateLabel}
+                aria-disabled={isRegenerateBusy || undefined}
                 aria-busy={isEmailRefreshSubmitting}
               >
                 <FontAwesomeIcon icon={faRefresh} aria-hidden="true" />
@@ -765,14 +779,9 @@ const HmeGenerator = (props: {
             {hmeError && <ErrorMessage>{hmeError}</ErrorMessage>}
           </div>
           <div className="space-y-3">
-            <form
-              className={`space-y-3 ${
-                isReservationFormDisabled ? 'opacity-70' : ''
-              }`}
-              onSubmit={onUseSubmit}
-            >
+            <form className="space-y-3" onSubmit={onUseSubmit}>
               <div>
-                <label htmlFor="label" className="block font-medium">
+                <label htmlFor="label" className={labelClassName}>
                   Label
                 </label>
                 <input
@@ -781,29 +790,31 @@ const HmeGenerator = (props: {
                   required
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  className={reservationFormInputClassName}
-                  disabled={areReservationInputsDisabled}
+                  className={TEXT_INPUT_CLASS_NAME}
+                  disabled={isReservationFormDisabled}
+                  readOnly={areReservationInputsReadOnly}
                 />
               </div>
               <div>
-                <label htmlFor="note" className="block font-medium">
+                <label htmlFor="note" className={labelClassName}>
                   Note
                 </label>
                 <textarea
                   id="note"
                   rows={1}
-                  className={reservationFormInputClassName}
+                  className={TEXT_INPUT_CLASS_NAME}
                   placeholder="Optional"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  disabled={areReservationInputsDisabled}
+                  disabled={isReservationFormDisabled}
+                  readOnly={areReservationInputsReadOnly}
                 ></textarea>
               </div>
               <LoadingButton
                 loading={isUseSubmitting}
                 disabled={isReservationFormDisabled}
               >
-                Use
+                Reserve address
               </LoadingButton>
               {reserveError && <ErrorMessage>{reserveError}</ErrorMessage>}
             </form>
@@ -883,126 +894,89 @@ const HmeDetails = (props: {
     });
   };
 
-  const { feedback, isAutofilling, copy, autofill } = useAddressActions(
-    props.hme.hme
-  );
-
-  const btnClassName =
-    'w-full min-h-[42px] justify-center text-white dark:text-text-dark focus:ring-2 focus:outline-none font-semibold rounded-lg px-2 py-3 text-center inline-flex items-center';
-  // Disabled buttons keep the colours of LoadingButton's disabled style.
-  const actionBtnClassName =
-    'bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20';
-  const dangerBtnClassName =
-    'bg-red-600 hover:bg-red-700 dark:bg-red-950 dark:hover:bg-red-900 focus:ring-red-500/30 dark:focus:ring-red-500/20';
   const isActivationPending = props.pendingAction === 'activation';
   const isDeletionPending = props.pendingAction === 'deletion';
-  const labelClassName = 'font-bold text-text-light dark:text-text-dark';
+  const termClassName = 'font-semibold text-text-light dark:text-text-dark';
   const valueClassName =
-    'text-muted-light dark:text-muted-dark truncate tabular-nums';
+    'break-words text-muted-light dark:text-muted-dark tabular-nums';
 
+  // Copy and Autofill are offered in the row above the details.
   return (
-    <div className="space-y-2">
-      <div>
-        <p className={labelClassName}>Email</p>
-        <p title={props.hme.hme} className={valueClassName}>
-          {props.hme.isActive || (
-            <FontAwesomeIcon
-              title="Deactivated"
-              icon={faBan}
-              className="text-red-500 dark:text-red-400 mr-1"
-            />
-          )}
-          {props.hme.hme}
-        </p>
-      </div>
-      <div>
-        <p className={labelClassName}>Label</p>
-        <p title={props.hme.label} className={valueClassName}>
-          {props.hme.label}
-        </p>
-      </div>
-      <div>
-        <p className={labelClassName}>Forward To</p>
-        <p title={props.hme.forwardToEmail} className={valueClassName}>
-          {props.hme.forwardToEmail}
-        </p>
-      </div>
-      <div>
-        <p className={labelClassName}>Created at</p>
-        <p className={valueClassName}>
-          {new Date(props.hme.createTimestamp).toLocaleString()}
-        </p>
-      </div>
-      {props.hme.note && (
+    <div className="space-y-3 text-sm">
+      <dl className="space-y-2">
         <div>
-          <p className={labelClassName}>Note</p>
-          <p title={props.hme.note} className={valueClassName}>
-            {props.hme.note}
-          </p>
+          <dt className={termClassName}>Email</dt>
+          <dd className={`${valueClassName} break-all`}>
+            {props.hme.isActive || (
+              <FontAwesomeIcon
+                title="Deactivated"
+                icon={faBan}
+                className="text-red-600 dark:text-red-400 mr-1"
+              />
+            )}
+            {props.hme.hme}
+          </dd>
         </div>
-      )}
+        <div>
+          <dt className={termClassName}>Label</dt>
+          <dd className={valueClassName}>{props.hme.label}</dd>
+        </div>
+        <div>
+          <dt className={termClassName}>Forward-to address</dt>
+          <dd className={`${valueClassName} break-all`}>
+            {props.hme.forwardToEmail}
+          </dd>
+        </div>
+        <div>
+          <dt className={termClassName}>Created</dt>
+          <dd className={valueClassName}>
+            {new Date(props.hme.createTimestamp).toLocaleString()}
+          </dd>
+        </div>
+        {props.hme.note && (
+          <div>
+            <dt className={termClassName}>Note</dt>
+            <dd className={`${valueClassName} whitespace-pre-wrap`}>
+              {props.hme.note}
+            </dd>
+          </div>
+        )}
+      </dl>
       {error && <ErrorMessage>{error}</ErrorMessage>}
-      <div className="grid grid-cols-3 gap-2">
-        <button
-          title="Copy"
-          className={`${btnClassName} bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20 shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]`}
-          onClick={copy}
-        >
-          <FontAwesomeIcon icon={faClipboard} />
-        </button>
-        <button
-          title="Autofill"
-          className={`${btnClassName} bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20 shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]`}
-          onClick={autofill}
-          disabled={isAutofilling}
-          aria-busy={isAutofilling || undefined}
-        >
-          <FontAwesomeIcon icon={faCheck} />
-        </button>
+      <div className="space-y-2">
         <LoadingButton
-          title={props.hme.isActive ? 'Deactivate' : 'Reactivate'}
-          className={`${btnClassName} ${
-            isDeletionPending
-              ? ''
-              : props.hme.isActive
-              ? dangerBtnClassName
-              : actionBtnClassName
-          }`}
+          type="button"
+          variant={props.hme.isActive ? 'danger' : 'primary'}
           onClick={onActivationClick}
           loading={isActivationPending}
           disabled={isDeletionPending}
         >
           <FontAwesomeIcon icon={props.hme.isActive ? faBan : faRefresh} />
+          {props.hme.isActive ? 'Deactivate' : 'Reactivate'}
         </LoadingButton>
         {!props.hme.isActive && (
           <ConfirmAction
-            className="col-span-3"
             prompt="Delete permanently?"
             confirmLabel="Confirm"
-            confirmClassName={`${btnClassName} ${dangerBtnClassName}`}
-            cancelClassName={`${btnClassName} ${actionBtnClassName}`}
+            confirmClassName={buttonClassName({ variant: 'danger' })}
+            cancelClassName={buttonClassName({ variant: 'neutral' })}
             onConfirm={onDeletionClick}
           >
             {(requestConfirmation) => (
               <LoadingButton
-                title="Delete"
-                className={`${btnClassName} ${
-                  isActivationPending ? '' : dangerBtnClassName
-                }`}
+                type="button"
+                variant="danger"
                 onClick={requestConfirmation}
                 loading={isDeletionPending}
                 disabled={isActivationPending}
               >
-                <FontAwesomeIcon icon={faTrashAlt} className="mr-1" /> Delete
+                <FontAwesomeIcon icon={faTrashAlt} />
+                Delete
               </LoadingButton>
             )}
           </ConfirmAction>
         )}
       </div>
-      <StatusMessage
-        message={addressActionFeedbackMessage(feedback)}
-        isError={feedback?.kind === 'error'}
-      />
     </div>
   );
 };
@@ -1031,28 +1005,29 @@ const HmeListItem = (props: {
   // Kept here rather than in the details, so that closing and reopening them
   // while a request runs does not enable the actions again.
   const [pendingAction, setPendingAction] = useState<HmeAction>();
+  const detailsId = useId();
 
-  const iconButtonClassName =
-    'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-light dark:text-muted-dark hover:bg-surface-light dark:hover:bg-surface-dark hover:text-primary-light dark:hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary-light/30 dark:focus:ring-white/20';
   // Cached addresses come from storage, which may hold malformed values.
   const label = String(props.hme.label ?? '');
-  const labelInitial = label.trim().charAt(0).toUpperCase() || '@';
+  // Array.from keeps characters outside the BMP, such as emoji, whole.
+  const labelInitial = Array.from(label.trim())[0]?.toUpperCase() || '@';
 
   return (
-    <article
-      className={`overflow-hidden rounded-xl border border-line-light dark:border-line-dark bg-elevated-light dark:bg-elevated-dark transition-colors ${
+    <li
+      className={`overflow-hidden rounded-xl border border-line-light dark:border-line-dark bg-surface-light dark:bg-elevated-dark ${
         props.isExpanded
           ? 'shadow-sm dark:shadow-[0_0_0_1px_rgba(96,165,250,0.18)]'
           : ''
       }`}
     >
-      <div className="flex min-h-[68px] items-center gap-2 px-3 py-2 transition-colors hover:bg-surface-light dark:hover:bg-surface-dark">
+      <div className="flex min-h-[68px] items-center gap-1 px-3 py-2 transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800">
+        {/* The visible label, state and address name the button. */}
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary-light/30 dark:focus:ring-white/20"
+          className={`flex min-w-0 flex-1 items-center gap-3 self-stretch rounded-lg text-left ${FOCUS_RING_CLASS_NAME}`}
           onClick={props.onToggleSettings}
           aria-expanded={props.isExpanded}
-          aria-label={`View settings for ${label}`}
+          aria-controls={props.isExpanded ? detailsId : undefined}
         >
           <span
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-semibold ${
@@ -1060,11 +1035,12 @@ const HmeListItem = (props: {
                 ? 'bg-blue-100 text-blue-700 dark:bg-[#172554] dark:text-blue-300'
                 : 'bg-red-100 text-red-700 dark:bg-[#450a0a] dark:text-red-300'
             }`}
+            aria-hidden="true"
           >
             {props.hme.isActive ? (
               labelInitial
             ) : (
-              <FontAwesomeIcon icon={faBan} title="Deactivated" />
+              <FontAwesomeIcon icon={faBan} />
             )}
           </span>
           <span className="min-w-0 flex-1">
@@ -1073,8 +1049,8 @@ const HmeListItem = (props: {
                 {label}
               </span>
               {!props.hme.isActive && (
-                <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-red-600 dark:text-red-300">
-                  Paused
+                <span className="shrink-0 text-xs font-medium text-red-700 dark:text-red-300">
+                  Deactivated
                 </span>
               )}
             </span>
@@ -1082,11 +1058,17 @@ const HmeListItem = (props: {
               {props.hme.hme}
             </span>
           </span>
+          <FontAwesomeIcon
+            icon={faChevronDown}
+            className={`shrink-0 px-1 text-xs text-muted-light transition-transform dark:text-muted-dark ${
+              props.isExpanded ? 'rotate-180' : ''
+            }`}
+          />
         </button>
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            className={iconButtonClassName}
+            className={ICON_BUTTON_CLASS_NAME}
             onClick={copy}
             title={isCopied ? 'Copied' : 'Copy address'}
             aria-label={isCopied ? 'Copied' : 'Copy address'}
@@ -1095,29 +1077,17 @@ const HmeListItem = (props: {
           </button>
           <button
             type="button"
-            className={iconButtonClassName}
+            className={ICON_BUTTON_CLASS_NAME}
             onClick={autofill}
-            disabled={isAutofilling}
+            aria-disabled={isAutofilling || undefined}
             title="Autofill address"
             aria-label="Autofill address"
           >
             {isAutofilling ? (
               <LoadingIndicator label="Autofilling address" />
             ) : (
-              <FontAwesomeIcon icon={faCheck} />
+              <FontAwesomeIcon icon={faPenToSquare} />
             )}
-          </button>
-          <button
-            type="button"
-            className={iconButtonClassName}
-            onClick={props.onToggleSettings}
-            aria-expanded={props.isExpanded}
-            aria-label={
-              props.isExpanded ? 'Close address settings' : 'Address settings'
-            }
-            title={props.isExpanded ? 'Close settings' : 'Address settings'}
-          >
-            <FontAwesomeIcon icon={faCog} />
           </button>
         </div>
       </div>
@@ -1127,7 +1097,10 @@ const HmeListItem = (props: {
         className="px-3 pb-2"
       />
       {props.isExpanded && (
-        <div className="border-t border-line-light dark:border-line-dark bg-surface-light dark:bg-surface-dark p-3">
+        <div
+          id={detailsId}
+          className="border-t border-line-light dark:border-line-dark bg-elevated-light dark:bg-surface-dark p-3"
+        >
           <HmeDetails
             client={props.client}
             hme={props.hme}
@@ -1139,7 +1112,7 @@ const HmeListItem = (props: {
           />
         </div>
       )}
-    </article>
+    </li>
   );
 };
 
@@ -1173,6 +1146,7 @@ const HmeManager = (props: {
   client: ICloudClient;
   isUnreachable: boolean;
   onSessionExpired: () => void;
+  onCreateAddress: () => void;
 }) => {
   const { onSessionExpired } = props;
   const [fetchedHmeEmails, setFetchedHmeEmails] = useState<HmeEmail[]>();
@@ -1248,11 +1222,9 @@ const HmeManager = (props: {
         <div className="flex items-center justify-between gap-2">
           <span>{REFRESH_FAILED_COPY}</span>
           <FooterButton
-            type="button"
             label="Retry"
             icon={faRefresh}
-            className="shrink-0"
-            disabled={isFetching}
+            busy={isFetching}
             onClick={onRetryClick}
           />
         </div>
@@ -1301,9 +1273,9 @@ const HmeManager = (props: {
         <input
           type="search"
           value={searchPrompt || ''}
-          className="min-h-[42px] w-full rounded-xl border border-line-light bg-control-light pl-10 pr-3 text-sm text-text-light placeholder-muted-light focus:border-primary-light focus:outline-none focus:ring-2 focus:ring-primary-light/10 dark:border-line-dark dark:bg-control-dark dark:text-text-dark dark:placeholder-zinc-500 dark:focus:border-blue-400 dark:focus:ring-blue-400/20"
+          className="block min-h-[42px] w-full rounded-lg border border-zinc-500 bg-control-light pl-10 pr-3 text-sm text-text-light placeholder-muted-light focus:border-primary-light focus:outline-none focus:ring-1 focus:ring-primary-light dark:bg-control-dark dark:text-text-dark dark:placeholder-muted-dark dark:focus:border-blue-400 dark:focus:ring-blue-400"
           placeholder="Search addresses"
-          aria-label="Search through your HideMyEmail addresses"
+          aria-label="Search addresses"
           onChange={(e) => {
             setSearchPrompt(e.target.value);
           }}
@@ -1317,52 +1289,64 @@ const HmeManager = (props: {
       </div>
     );
 
+    // The popup's main area is the only scroll container. Its scroll padding
+    // keeps focused rows clear of the sticky search bar.
     return (
-      <div className="min-w-0 overflow-hidden" style={{ height: 409 }}>
-        <div className="h-full min-w-0 overflow-y-auto">
-          <div className="sticky top-0 z-10 border-b border-line-light bg-background-light p-3 dark:border-line-dark dark:bg-background-dark">
-            {searchBox}
-          </div>
-          <div className="space-y-2 px-3 pt-3 pb-3">
-            {refreshNotice}
-            {hmeEmails.length === 0 && searchQuery
-              ? noSearchResult
-              : hmeEmails.map((hme) => (
-                  <HmeListItem
-                    key={hme.anonymousId}
-                    client={props.client}
-                    hme={hme}
-                    isExpanded={expandedHmeId === hme.anonymousId}
-                    onToggleSettings={() =>
-                      setExpandedHmeId((currentId) =>
-                        currentId === hme.anonymousId
-                          ? undefined
-                          : hme.anonymousId
-                      )
-                    }
-                    activationCallback={activationCallbackFactory(
-                      hme.anonymousId
-                    )}
-                    deletionCallback={deletionCallbackFactory(hme.anonymousId)}
-                    onSessionExpired={onSessionExpired}
-                  />
-                ))}
-          </div>
+      <div className="min-w-0">
+        <div className="sticky top-0 z-10 border-b border-line-light bg-background-light p-3 dark:border-line-dark dark:bg-background-dark">
+          {searchBox}
+        </div>
+        <div className="space-y-2 p-3">
+          {refreshNotice}
+          {hmeEmails.length === 0 && searchQuery ? (
+            noSearchResult
+          ) : (
+            <ul className="space-y-2">
+              {hmeEmails.map((hme) => (
+                <HmeListItem
+                  key={hme.anonymousId}
+                  client={props.client}
+                  hme={hme}
+                  isExpanded={expandedHmeId === hme.anonymousId}
+                  onToggleSettings={() =>
+                    setExpandedHmeId((currentId) =>
+                      currentId === hme.anonymousId
+                        ? undefined
+                        : hme.anonymousId
+                    )
+                  }
+                  activationCallback={activationCallbackFactory(
+                    hme.anonymousId
+                  )}
+                  deletionCallback={deletionCallbackFactory(hme.anonymousId)}
+                  onSessionExpired={onSessionExpired}
+                />
+              ))}
+            </ul>
+          )}
         </div>
       </div>
     );
   };
 
   const emptyState = (
-    <div className="p-6 text-center text-lg text-muted-light dark:text-muted-dark rounded-xl bg-surface-light dark:bg-surface-dark border border-line-light dark:border-line-dark">
-      There are no emails to list
+    <div className="space-y-3 rounded-xl border border-line-light bg-surface-light p-6 text-center text-sm text-muted-light dark:border-line-dark dark:bg-surface-dark dark:text-muted-dark">
+      <p>No addresses yet</p>
+      <button
+        type="button"
+        className={buttonClassName({ size: 'compact', fullWidth: false })}
+        onClick={props.onCreateAddress}
+      >
+        <FontAwesomeIcon icon={faPlus} />
+        Create an address
+      </button>
     </div>
   );
 
   const resolveMainChildComponent = (): ReactNode => {
     if (fetchedHmeEmails === undefined && isFetching) {
       return (
-        <div className="flex h-[409px] items-center justify-center">
+        <div className="flex flex-1 items-center justify-center p-3">
           <LoadingIndicator label="Loading addresses" />
         </div>
       );
@@ -1370,7 +1354,7 @@ const HmeManager = (props: {
 
     if (fetchedHmeEmails === undefined && hmeEmailsError !== undefined) {
       return (
-        <div className="space-y-3">
+        <div className="space-y-3 p-3">
           <ErrorMessage>{hmeEmailsError}</ErrorMessage>
           {!props.isUnreachable && (
             <LoadingButton
@@ -1378,7 +1362,7 @@ const HmeManager = (props: {
               loading={isFetching}
               onClick={onRetryClick}
             >
-              <FontAwesomeIcon icon={faRefresh} className="mr-1" />
+              <FontAwesomeIcon icon={faRefresh} />
               Retry
             </LoadingButton>
           )}
@@ -1388,7 +1372,7 @@ const HmeManager = (props: {
 
     if (!fetchedHmeEmails || fetchedHmeEmails.length === 0) {
       return (
-        <div className="space-y-3">
+        <div className="space-y-3 p-3">
           {refreshNotice}
           {emptyState}
         </div>
@@ -1399,13 +1383,10 @@ const HmeManager = (props: {
   };
 
   return (
-    <TitledComponent
-      title="Apple Hide My Email"
-      subtitle="Manage your HideMyEmail addresses"
-      hideHeader
-    >
+    <div className="flex min-h-full flex-col text-base">
+      <h2 className="sr-only">Your addresses</h2>
       {resolveMainChildComponent()}
-    </TitledComponent>
+    </div>
   );
 };
 
@@ -1475,7 +1456,8 @@ const transitionToNextStateElement = (
   state: PopupState,
   client: ICloudClient | undefined,
   signInProps: SignInInstructionsProps,
-  sessionProps: SessionProps
+  sessionProps: SessionProps,
+  onCreateAddress: () => void
 ): ReactElement => {
   switch (state) {
     case PopupState.SignedOut: {
@@ -1490,7 +1472,13 @@ const transitionToNextStateElement = (
       );
     }
     case PopupState.AuthenticatedAndManaging: {
-      return <HmeManager client={requireClient(client)} {...sessionProps} />;
+      return (
+        <HmeManager
+          client={requireClient(client)}
+          {...sessionProps}
+          onCreateAddress={onCreateAddress}
+        />
+      );
     }
     default: {
       const exhaustivenessCheck: never = state;
@@ -1519,7 +1507,7 @@ const Disclaimer = () => {
 };
 
 const SELECT_FWD_TO_SIGNED_OUT_CTA_COPY =
-  'To select a new Forward-To address, you first need to sign-in by following the instructions on the extension pop-up.';
+  'To select a new forward-to address, you first need to sign in by following the instructions in the extension popup.';
 
 const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
   const { onSessionExpired } = props;
@@ -1662,7 +1650,7 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
       return;
     }
     if (!selectedFwdToEmail) {
-      setUpdateFwdToError('No Forward To address has been selected.');
+      setUpdateFwdToError('No forward-to address has been selected.');
       return;
     }
 
@@ -1706,12 +1694,16 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
   }
 
   if (listHmeError !== undefined) {
-    return <ErrorMessage>{listHmeError}</ErrorMessage>;
+    return (
+      <div className="p-3">
+        <ErrorMessage inset>{listHmeError}</ErrorMessage>
+      </div>
+    );
   }
 
   return (
     <form onSubmit={onSelectedFwdToSubmit}>
-      <div className="divide-y divide-line-light dark:divide-line-dark">
+      <div>
         {fwdToEmails?.map((fwdToEmail, key) => {
           const isSelected = fwdToEmail === selectedFwdToEmail;
 
@@ -1735,26 +1727,25 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
                 name="forward-to-email"
                 className="popup-choice-control"
               />
-              <span className="min-w-0 truncate text-text-light dark:text-text-dark">
+              <span className="min-w-0 break-all text-text-light dark:text-text-dark">
                 {fwdToEmail}
               </span>
             </label>
           );
         })}
       </div>
-      <LoadingButton
-        loading={isSubmitting}
-        disabled={!hasUnsavedChange}
-        className="mx-3 mb-3 mt-3 min-h-[40px] w-[calc(100%-1.5rem)] rounded-lg px-4 py-2 text-sm"
-      >
-        Save changes
-      </LoadingButton>
-      <StatusMessage
-        message={isSaved ? 'Saved' : undefined}
-        className="-mt-1 px-3 pb-3"
-      />
-      {isUnreachable && <ErrorMessage>{ICLOUD_UNREACHABLE_COPY}</ErrorMessage>}
-      {updateFwdToError && <ErrorMessage>{updateFwdToError}</ErrorMessage>}
+      <div className="space-y-2 p-3">
+        <LoadingButton loading={isSubmitting} disabled={!hasUnsavedChange}>
+          Save changes
+        </LoadingButton>
+        <StatusMessage message={isSaved ? 'Saved' : undefined} />
+        {isUnreachable && (
+          <ErrorMessage inset>{ICLOUD_UNREACHABLE_COPY}</ErrorMessage>
+        )}
+        {updateFwdToError && (
+          <ErrorMessage inset>{updateFwdToError}</ErrorMessage>
+        )}
+      </div>
     </form>
   );
 };
@@ -1882,22 +1873,24 @@ const BottomNavigation = (props: {
     ];
 
   return (
-    <nav className="popup-nav border-t border-line-light dark:border-line-dark bg-surface-light dark:bg-surface-dark p-1">
+    <nav
+      aria-label="Primary"
+      className="popup-nav border-t border-line-light dark:border-line-dark bg-surface-light dark:bg-surface-dark p-1"
+    >
       <ul className="flex m-0 p-0 list-none">
         {items.map((item) => {
           const isActive = props.activeView === item.view;
+          // The active item's colours are set in index.css.
           return (
             <li className="flex-1" key={item.view}>
               <button
                 type="button"
-                title={item.label}
-                aria-label={item.label}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => props.onNavigate(item.view)}
-                className={`w-full min-h-[56px] rounded-lg flex flex-col gap-0.5 items-center justify-center px-2 text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary-light/30 dark:focus:ring-white/20 ${
+                className={`w-full min-h-[56px] rounded-lg flex flex-col gap-0.5 items-center justify-center px-2 text-xs font-medium ${INSET_FOCUS_RING_CLASS_NAME} ${
                   isActive
-                    ? 'text-blue-500 dark:text-blue-400'
-                    : 'text-muted-light dark:text-muted-dark hover:text-primary-light dark:hover:text-blue-300'
+                    ? ''
+                    : 'text-muted-light hover:bg-zinc-200 hover:text-actionHover-light dark:text-muted-dark dark:hover:bg-zinc-800 dark:hover:text-blue-300'
                 }`}
               >
                 <FontAwesomeIcon icon={item.icon} className="text-lg" />
@@ -2037,7 +2030,7 @@ const Popup = () => {
     (clientState === undefined && isOpening)
   ) {
     return (
-      <div className="flex h-[540px] w-full items-center justify-center bg-background-light p-4 text-text-light dark:bg-background-dark dark:text-text-dark">
+      <div className="flex h-full w-full items-center justify-center bg-background-light p-4 text-text-light dark:bg-background-dark dark:text-text-dark">
         <LoadingIndicator label="Loading popup" />
       </div>
     );
@@ -2096,6 +2089,7 @@ const Popup = () => {
   };
 
   const sessionProps: SessionProps = { isUnreachable, onSessionExpired };
+  const onCreateAddress = () => onNavigate('generator');
 
   const renderActiveView = () => {
     if (!isAuthenticated) {
@@ -2103,7 +2097,8 @@ const Popup = () => {
         PopupState.SignedOut,
         client,
         signInProps,
-        sessionProps
+        sessionProps,
+        onCreateAddress
       );
     }
 
@@ -2123,9 +2118,12 @@ const Popup = () => {
         : PopupState.AuthenticatedAndManaging,
       client,
       signInProps,
-      sessionProps
+      sessionProps,
+      onCreateAddress
     );
   };
+
+  const isAddressListShown = isAuthenticated && activeView === 'vault';
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background-light dark:bg-background-dark text-text-light dark:text-text-dark">
@@ -2138,7 +2136,7 @@ const Popup = () => {
             href={browser.runtime.getURL('userguide.html')}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-muted-light dark:text-muted-dark hover:bg-elevated-light dark:hover:bg-elevated-dark hover:text-blue-500 dark:hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-primary-light/30 dark:focus:ring-white/20"
+            className={ICON_BUTTON_CLASS_NAME}
             title="Help"
             aria-label="Help"
           >
@@ -2146,13 +2144,14 @@ const Popup = () => {
           </a>
         </div>
         <div className="flex items-center gap-2">
-          {isAuthenticated && (
+          {isAuthenticated && activeView !== 'generator' && (
             <button
               type="button"
-              onClick={() => onNavigate('generator')}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-blue-500 px-3 text-sm font-semibold text-white shadow-sm hover:bg-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-400/50"
-              title="Create a new address"
-              aria-label="Create a new address"
+              onClick={onCreateAddress}
+              className={buttonClassName({
+                size: 'compact',
+                fullWidth: false,
+              })}
             >
               <FontAwesomeIcon icon={faPlus} />
               New
@@ -2167,11 +2166,9 @@ const Popup = () => {
             <div className="flex items-center justify-between gap-2">
               <span>{ICLOUD_UNREACHABLE_COPY}</span>
               <FooterButton
-                type="button"
                 label="Retry"
                 icon={faRefresh}
-                className="shrink-0"
-                disabled={isChecking}
+                busy={isChecking}
                 onClick={onRetry}
               />
             </div>
@@ -2180,7 +2177,9 @@ const Popup = () => {
       )}
       <main
         key={viewKey}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+        className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain ${
+          isAddressListShown ? 'scroll-pt-20' : ''
+        }`}
       >
         {renderActiveView()}
       </main>

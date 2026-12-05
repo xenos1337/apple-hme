@@ -2,30 +2,28 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Apple Hide My Email — Quickstart</title>
     <style>
-      :root {
-        --bg-color: var(--background-dark, #1f2937);
-      }
-      :root.light {
-        --bg-color: var(--background-light, #ffffff);
-      }
-      :root {
-        --background-light: #ffffff;
-        --background-dark: #1f2937;
-      }
       html,
       body,
       #app-container {
-        background-color: var(--bg-color);
         min-height: 100vh;
         margin: 0;
+        background: #09090b;
+      }
+
+      html.light,
+      html.light body,
+      html.light #app-container {
+        background: #f4f4f5;
       }
     </style>
+    <!-- Applies the saved theme before the page is first painted. -->
+    <script src="theme-init.js"></script>
   </head>
 
   <body>
     <div id="app-container"></div>
-    <script src="theme-init.js"></script>
   </body>
 </html>

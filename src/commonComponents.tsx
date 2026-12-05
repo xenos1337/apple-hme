@@ -4,8 +4,67 @@ import React, {
   ButtonHTMLAttributes,
   DetailedHTMLProps,
   useEffect,
+  useState,
 } from 'react';
 import { useBrowserStorageState } from './hooks';
+import { Store } from './storage';
+
+// Keyboard focus indicators. Outlines keep a gap to the control and do not
+// compete with the box shadows that some controls use as borders.
+export const FOCUS_RING_CLASS_NAME =
+  'focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-light dark:focus-visible:outline-blue-400';
+
+// For controls whose container clips anything drawn outside of them.
+export const INSET_FOCUS_RING_CLASS_NAME =
+  'focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary-light dark:focus-visible:outline-blue-400';
+
+const DANGER_FOCUS_RING_CLASS_NAME =
+  'focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 dark:focus-visible:outline-red-400';
+
+// Text inputs show their focus with a thicker, coloured border.
+export const TEXT_INPUT_CLASS_NAME =
+  'block w-full min-h-[42px] appearance-none rounded-lg border border-zinc-500 bg-control-light px-3 py-2 text-sm text-text-light placeholder-muted-light focus:border-primary-light focus:outline-none focus:ring-1 focus:ring-primary-light disabled:cursor-not-allowed disabled:opacity-60 dark:bg-control-dark dark:text-text-dark dark:placeholder-muted-dark dark:focus:border-blue-400 dark:focus:ring-blue-400';
+
+// Small icon-only buttons, such as those in the header.
+export const ICON_BUTTON_CLASS_NAME = `press-scale inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg text-muted-light hover:bg-zinc-200 hover:text-text-light dark:text-muted-dark dark:hover:bg-zinc-700 dark:hover:text-text-dark ${FOCUS_RING_CLASS_NAME}`;
+
+export type ButtonVariant = 'primary' | 'danger' | 'neutral';
+export type ButtonSize = 'default' | 'compact';
+
+const BUTTON_SIZE_CLASS_NAMES: Record<ButtonSize, string> = {
+  default: 'min-h-[42px] px-4 py-2',
+  compact: 'press-scale min-h-[36px] px-3 py-1.5',
+};
+
+const BUTTON_VARIANT_CLASS_NAMES: Record<ButtonVariant, string> = {
+  primary: `bg-action-light text-white shadow-sm hover:bg-actionHover-light dark:bg-action-dark dark:text-text-dark dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)] dark:hover:bg-actionHover-dark ${FOCUS_RING_CLASS_NAME}`,
+  danger: `bg-red-600 text-white shadow-sm hover:bg-red-700 dark:bg-red-800 dark:text-text-dark dark:hover:bg-red-700 ${DANGER_FOCUS_RING_CLASS_NAME}`,
+  neutral: `border border-zinc-300 bg-control-light text-text-light hover:bg-zinc-100 dark:border-zinc-700 dark:bg-control-dark dark:text-text-dark dark:hover:bg-zinc-800 ${FOCUS_RING_CLASS_NAME}`,
+};
+
+const DISABLED_BUTTON_CLASS_NAME =
+  'cursor-not-allowed bg-zinc-200 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-500';
+
+export type ButtonStyleProps = {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  fullWidth?: boolean;
+};
+
+// Builds the complete class list of a button, so that callers never combine
+// utilities that conflict with each other.
+export const buttonClassName = ({
+  variant = 'primary',
+  size = 'default',
+  fullWidth = true,
+  disabled = false,
+}: ButtonStyleProps & { disabled?: boolean } = {}): string =>
+  [
+    'inline-flex items-center justify-center gap-2 rounded-lg text-center text-sm font-semibold',
+    BUTTON_SIZE_CLASS_NAMES[size],
+    fullWidth ? 'w-full' : '',
+    disabled ? DISABLED_BUTTON_CLASS_NAME : BUTTON_VARIANT_CLASS_NAMES[variant],
+  ].join(' ');
 
 export const Logo = () => {
   return (
@@ -21,6 +80,8 @@ export const Logo = () => {
 export const LoadingIndicator = (props: {
   label?: string;
   className?: string;
+  // Set to false inside a live region, which announces the label itself.
+  isLive?: boolean;
 }) => {
   const label = props.label || 'Loading';
 
@@ -29,8 +90,7 @@ export const LoadingIndicator = (props: {
       className={`inline-flex items-center justify-center ${
         props.className || ''
       }`}
-      role="status"
-      aria-label={label}
+      role={props.isLive === false ? undefined : 'status'}
     >
       <span className="popup-loader" aria-hidden="true" />
       <span className="sr-only">{label}</span>
@@ -41,40 +101,63 @@ export const LoadingIndicator = (props: {
 export const LoadingButton = (
   props: {
     loading: boolean;
-  } & DetailedHTMLProps<
-    ButtonHTMLAttributes<HTMLButtonElement>,
-    HTMLButtonElement
-  >
+  } & ButtonStyleProps &
+    Omit<
+      DetailedHTMLProps<
+        ButtonHTMLAttributes<HTMLButtonElement>,
+        HTMLButtonElement
+      >,
+      'className'
+    >
 ) => {
-  const { loading, disabled, className, ...btnHtmlAttrs } = props;
+  const {
+    loading,
+    disabled,
+    variant,
+    size,
+    fullWidth,
+    onClick,
+    children,
+    ...btnHtmlAttrs
+  } = props;
 
-  const defaultClassName =
-    'w-full min-h-[42px] justify-center text-white bg-action-light hover:bg-actionHover-light dark:text-text-dark dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-2 focus:outline-none focus:ring-primary-light/30 dark:focus:ring-white/20 font-semibold rounded-lg px-5 py-2.5 text-center inline-flex items-center shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]';
-
-  const disabledClassName =
-    'w-full min-h-[42px] justify-center text-zinc-500 dark:text-zinc-600 bg-zinc-200 dark:bg-zinc-900 font-semibold rounded-lg px-5 py-2.5 text-center inline-flex items-center';
-
-  const btnClassName = `${disabled ? disabledClassName : defaultClassName} ${
-    className || ''
-  }`;
+  // A busy button stays focusable, so that the keyboard focus does not move
+  // to the page while it runs. Its clicks, and form submissions, are ignored.
+  const onButtonClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (loading) {
+      e.preventDefault();
+      return;
+    }
+    onClick?.(e);
+  };
 
   return (
     <button
       type="submit"
-      className={btnClassName}
-      disabled={loading || disabled}
+      className={buttonClassName({ variant, size, fullWidth, disabled })}
+      disabled={disabled}
+      aria-disabled={loading || undefined}
       aria-busy={loading || undefined}
       {...btnHtmlAttrs}
+      onClick={onButtonClick}
     >
-      {loading && !disabled ? <LoadingIndicator /> : props.children}
+      {loading && !disabled ? <LoadingIndicator /> : children}
     </button>
   );
 };
 
-export const ErrorMessage = (props: { children?: React.ReactNode }) => {
+export const ErrorMessage = (props: {
+  children?: React.ReactNode;
+  // Shown as plain text inside a card instead of in a box of its own.
+  inset?: boolean;
+}) => {
   return (
     <div
-      className="p-3 text-sm text-red-300 bg-[#181112] border border-[#4A2025] rounded-lg"
+      className={`break-words text-sm ${
+        props.inset
+          ? 'text-red-700 dark:text-red-300'
+          : 'rounded-lg border border-red-200 bg-red-50 p-3 text-red-700 dark:border-[#4A2025] dark:bg-[#181112] dark:text-red-300'
+      }`}
       role="alert"
     >
       {props.children}
@@ -211,7 +294,7 @@ export const Link = (
   const { className, children, ...restProps } = props;
   return (
     <a
-      className={`text-primary-light dark:text-blue-400 hover:text-actionHover-light dark:hover:text-blue-300 underline-offset-4 hover:underline ${
+      className={`rounded-sm text-primary-light underline underline-offset-4 hover:text-actionHover-light dark:text-blue-400 dark:hover:text-blue-300 ${FOCUS_RING_CLASS_NAME} ${
         className ?? ''
       }`}
       target="_blank"
@@ -223,71 +306,102 @@ export const Link = (
   );
 };
 
+type Theme = Store['theme'];
+
+const THEME_NAMES: Record<Theme, string> = {
+  light: 'Light',
+  dark: 'Dark',
+  system: 'System',
+};
+
+const NEXT_THEME: Record<Theme, Theme> = {
+  light: 'dark',
+  dark: 'system',
+  system: 'light',
+};
+
+const THEME_ICONS = {
+  light: faSun,
+  dark: faMoon,
+  system: faDesktop,
+} as const;
+
+// theme-init.js applies the theme from this copy of the stored theme before
+// the page renders. storage.local remains the source of truth.
+const THEME_MIRROR_KEY = 'theme';
+
+const isTheme = (value: unknown): value is Theme =>
+  typeof value === 'string' && value in THEME_NAMES;
+
+// The theme that theme-init.js has already applied to the page.
+const readAppliedTheme = (): Theme => {
+  try {
+    const mirroredTheme = window.localStorage.getItem(THEME_MIRROR_KEY);
+    if (isTheme(mirroredTheme)) return mirroredTheme;
+  } catch (e) {
+    console.debug('Could not read the mirrored theme', e);
+  }
+  return document.documentElement.classList.contains('light')
+    ? 'light'
+    : 'dark';
+};
+
+const applyTheme = (theme: Theme) => {
+  const isDark =
+    theme === 'dark' ||
+    (theme === 'system' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const elements = [
+    document.documentElement,
+    document.body,
+    document.getElementById('app-container'),
+  ];
+  elements.forEach((el) => {
+    el?.classList.toggle('dark', isDark);
+    el?.classList.toggle('light', !isDark);
+  });
+
+  try {
+    window.localStorage.setItem(THEME_MIRROR_KEY, theme);
+  } catch (e) {
+    console.debug('Could not mirror the theme', e);
+  }
+};
+
 export const ThemeSwitch = () => {
-  const [theme, setTheme] = useBrowserStorageState('theme', 'dark');
+  const [appliedTheme] = useState(readAppliedTheme);
+  const [storedTheme, setTheme, isThemeLoading] = useBrowserStorageState(
+    'theme',
+    appliedTheme
+  );
+  const theme = isTheme(storedTheme) ? storedTheme : appliedTheme;
 
-  const updateTheme = (isDark: boolean) => {
-    const elements = [
-      document.documentElement,
-      document.body,
-      document.getElementById('app-container'),
-    ];
-    elements.forEach((el) => {
-      el?.classList.toggle('dark', isDark);
-      el?.classList.toggle('light', !isDark);
-    });
-  };
-
-  const getSystemTheme = () =>
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
-
-  // Initialize theme on mount
+  // The theme is applied only once the stored one has loaded, so that the
+  // initial value does not undo the theme applied by theme-init.js.
   useEffect(() => {
-    if (theme === 'system') {
-      updateTheme(getSystemTheme());
-    } else {
-      updateTheme(theme === 'dark');
-    }
-  }, [theme]);
+    if (isThemeLoading) return;
+    applyTheme(theme);
 
-  // Listen for system theme changes
-  useEffect(() => {
+    if (theme !== 'system') return;
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    const handleChange = () => {
-      if (theme === 'system') {
-        updateTheme(mediaQuery.matches);
-      }
-    };
-    mediaQuery.addEventListener('change', handleChange);
-    return () => mediaQuery.removeEventListener('change', handleChange);
-  }, [theme]);
+    const onChange = () => applyTheme('system');
+    mediaQuery.addEventListener('change', onChange);
+    return () => mediaQuery.removeEventListener('change', onChange);
+  }, [theme, isThemeLoading]);
 
-  const themeIcons = {
-    light: faSun,
-    dark: faMoon,
-    system: faDesktop,
-  } as const;
-
-  const nextTheme = {
-    light: 'dark',
-    dark: 'system',
-    system: 'light',
-  } as const;
-
-  const themeLabels = {
-    light: 'Light theme',
-    dark: 'Dark theme',
-    system: 'System theme',
-  } as const;
+  const label = `Theme: ${THEME_NAMES[theme]}. Switch to ${
+    THEME_NAMES[NEXT_THEME[theme]]
+  }`;
 
   return (
     <button
-      onClick={() => setTheme(nextTheme[theme])}
-      className="min-w-[40px] min-h-[40px] p-2 rounded-lg text-muted-light dark:text-muted-dark hover:text-text-light dark:hover:text-text-dark hover:bg-elevated-light dark:hover:bg-elevated-dark focus:outline-none focus:ring-2 focus:ring-primary-light/30 dark:focus:ring-white/20"
-      title={themeLabels[theme]}
-      aria-label={themeLabels[theme]}
+      type="button"
+      onClick={() => setTheme(NEXT_THEME[theme])}
+      className={ICON_BUTTON_CLASS_NAME}
+      title={label}
+      aria-label={label}
     >
-      <FontAwesomeIcon icon={themeIcons[theme]} className="text-lg" />
+      <FontAwesomeIcon icon={THEME_ICONS[theme]} className="text-lg" />
     </button>
   );
 };
