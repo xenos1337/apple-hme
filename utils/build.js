@@ -8,42 +8,8 @@ const config = require('../webpack.config');
 
 delete config.chromeExtensionBoilerplate;
 
-const target = process.env.FIREFOX === 'true' ? 'Firefox' : 'Chrome';
-const compiler = webpack(config);
-
-compiler.run((error, stats) => {
-  let failed = false;
-
-  if (error) {
-    console.error(error.stack || error);
-    if (error.details) {
-      console.error(error.details);
-    }
-    failed = true;
-  } else {
-    const output = stats.toString({
-      preset: 'errors-warnings',
-      colors: Boolean(process.stdout.isTTY),
-    });
-
-    if (output) {
-      console.log(output);
-    }
-
-    failed = stats.hasErrors();
-  }
-
-  compiler.close((closeError) => {
-    if (closeError) {
-      console.error(closeError);
-      failed = true;
-    }
-
-    if (failed) {
-      console.error(`${target} production build failed.`);
-      process.exit(1);
-    }
-
-    console.log(`${target} production build written to build/.`);
-  });
+webpack(config, (err, stats) => {
+  if (err) console.error(err);
+  else console.log(stats.toString('errors-warnings'));
+  process.exit(err || stats.hasErrors() ? 1 : 0);
 });

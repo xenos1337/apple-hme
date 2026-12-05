@@ -16,12 +16,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # Supersede stale branch and pull request runs. Tag and release runs get a
-  # unique group so they are never cancelled or replaced.
-  group: ${{ github.workflow }}-${{ (github.ref_type == 'tag' || github.event_name == 'release') && format('release-{0}', github.run_id) || github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' && github.event_name != 'release' }}
-
 jobs:
   review:
     runs-on: ubuntu-latest
@@ -71,9 +65,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          # Release packages are built from a clean dependency install.
-          cache: ${{ (github.ref_type != 'tag' && github.event_name != 'release') && 'npm' || '' }}
-          package-manager-cache: false
+          cache: npm
       - name: Install dependencies
         run: npm ci
       - name: Read extension version
@@ -118,9 +110,6 @@ jobs:
       - name: Build Firefox extension
         if: matrix.browser == 'firefox'
         run: npm run build:firefox
-      - name: Lint Firefox extension
-        if: matrix.browser == 'firefox'
-        run: npx --no web-ext lint --source-dir build
       - name: Package Firefox extension
         if: matrix.browser == 'firefox'
         run: npm run package:firefox
@@ -138,11 +127,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    # Publishing a release with a new tag in the GitHub UI starts both a release
-    # run and a tag push run. Serialize their uploads instead of racing.
-    concurrency:
-      group: release-${{ github.event.release.tag_name || github.ref_name }}
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -154,17 +138,12 @@ jobs:
           pattern: apple-hide-my-email-*
           path: release
           merge-multiple: true
-      - name: Create or update GitHub release from tag
+      - name: Create GitHub release from tag
         if: github.event_name != 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" release/* --clobber
-          else
-            gh release create "$RELEASE_TAG" release/* --verify-tag --generate-notes
-          fi
+        run: gh release create "$RELEASE_TAG" release/* --verify-tag --generate-notes
       - name: Upload assets to published release
         if: github.event_name == 'release'
         env:

@@ -60,115 +60,48 @@ const applyFirefoxManifestTransformations = (manifest) => {
   };
 };
 
-// Packages whose output ends up in the build without being bundled as a
-// module (Tailwind's generated base styles).
-const additionalNoticePackages = ['tailwindcss'];
-
-const findPackageRoot = (file) => {
-  const parts = file.split(/[\\/]/);
-  const index = parts.lastIndexOf('node_modules');
-
-  if (index === -1 || index + 1 >= parts.length) {
-    return null;
-  }
-
-  const nameLength = parts[index + 1].startsWith('@') ? 2 : 1;
-
-  return parts.slice(0, index + 1 + nameLength).join(path.sep);
-};
-
-const readPackageNotice = (root) => {
-  const pkg = JSON.parse(
-    fs.readFileSync(path.join(root, 'package.json'), 'utf8')
-  );
-  const license =
-    (typeof pkg.license === 'string' ? pkg.license : pkg.license?.type) ||
-    (pkg.licenses || []).map((entry) => entry.type || entry).join(' OR ') ||
-    'UNKNOWN';
-  const repository =
-    typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
-  const licenseTexts = fs
-    .readdirSync(root)
-    .filter((name) => /^(licen[cs]e|copying|notice)(\..*)?$/i.test(name))
-    .sort()
-    .map((name) =>
-      fs
-        .readFileSync(path.join(root, name), 'utf8')
-        .replace(/\r\n?/g, '\n')
-        .trim()
-    );
-
-  return {
-    name: pkg.name,
-    version: pkg.version,
-    license,
-    source: pkg.homepage || repository,
-    licenseTexts,
-  };
-};
-
-// Terser strips the license comments from bundled packages, so their notices
-// are collected into a single file shipped with the extension.
+// Terser strips license comments, so the notices of bundled packages and of
+// Tailwind (whose base styles are generated into the CSS) go into one file.
 class ThirdPartyNoticesPlugin {
   apply(compiler) {
     const { Compilation, sources } = compiler.webpack;
     const name = 'ThirdPartyNoticesPlugin';
+    const stage = Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL;
 
     compiler.hooks.thisCompilation.tap(name, (compilation) => {
-      compilation.hooks.processAssets.tap(
-        { name, stage: Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL },
-        () => {
-          const roots = additionalNoticePackages.map((packageName) =>
-            path.dirname(require.resolve(`${packageName}/package.json`))
-          );
-
-          for (const chunk of compilation.chunks) {
-            for (const module of compilation.chunkGraph.getChunkModulesIterable(
-              chunk
-            )) {
-              // Concatenated modules wrap the modules they contain.
-              for (const inner of module.modules || [module]) {
-                const file = inner.nameForCondition && inner.nameForCondition();
-                const root = file && findPackageRoot(file);
-
-                if (root && !roots.includes(root)) {
-                  roots.push(root);
-                }
-              }
+      compilation.hooks.processAssets.tap({ name, stage }, () => {
+        const roots = [
+          path.dirname(require.resolve('tailwindcss/package.json')),
+        ];
+        for (const chunk of compilation.chunks) {
+          for (const module of compilation.chunkGraph.getChunkModulesIterable(
+            chunk
+          )) {
+            // Concatenated modules wrap the modules they contain.
+            for (const { resource } of module.modules || [module]) {
+              const match =
+                /^(.*[\\/]node_modules[\\/](@[^\\/]+[\\/])?[^\\/]+)/.exec(
+                  resource || ''
+                );
+              if (match && !roots.includes(match[1])) roots.push(match[1]);
             }
           }
-
-          const notices = roots
-            .map(readPackageNotice)
-            .sort(
-              (a, b) =>
-                a.name.localeCompare(b.name) ||
-                a.version.localeCompare(b.version)
-            );
-          const separator = '='.repeat(80);
-          const text = [
-            `Apple Hide My Email ${packageVersion} includes the following third-party software.`,
-            'Their copyright and license notices are reproduced below.',
-            ...notices.map((notice) =>
-              [
-                separator,
-                `${notice.name} ${notice.version}`,
-                `License: ${notice.license}`,
-                ...(notice.source ? [`Source: ${notice.source}`] : []),
-                '',
-                ...(notice.licenseTexts.length > 0
-                  ? notice.licenseTexts
-                  : ['No license file is included in this package.']),
-              ].join('\n')
-            ),
-          ].join('\n\n');
-
-          compilation.emitAsset(
-            'THIRD_PARTY_NOTICES.txt',
-            new sources.RawSource(`${text}\n`)
-          );
         }
-      );
+        const notices = roots.sort().map((root) => {
+          const pkg = require(path.join(root, 'package.json'));
+          const texts = fs
+            .readdirSync(root)
+            .filter((file) => /^(licen[cs]e|notice)/i.test(file))
+            .map((file) => fs.readFileSync(path.join(root, file), 'utf8'));
+          return [`${pkg.name} ${pkg.version}`, `License: ${pkg.license}`, '']
+            .concat(texts)
+            .join('\n');
+        });
+        compilation.emitAsset(
+          'THIRD_PARTY_NOTICES.txt',
+          new sources.RawSource(notices.join(`\n${'='.repeat(80)}\n\n`))
+        );
+      });
     });
   }
 }
@@ -232,10 +165,7 @@ const options = {
   },
   plugins: [
     new MiniCssExtractPlugin(),
-    // Progress output only helps in an interactive terminal.
-    ...(process.stdout.isTTY && !process.env.CI
-      ? [new webpack.ProgressPlugin()]
-      : []),
+    new webpack.ProgressPlugin(),
     // expose and write the allowed env vars on the compiled bundle
     new webpack.EnvironmentPlugin(['NODE_ENV']),
     new ThirdPartyNoticesPlugin(),
@@ -314,10 +244,7 @@ const options = {
       cache: false,
     }),
   ],
-  // Bundles are loaded from the extension package, not over the network.
-  performance: {
-    hints: false,
-  },
+  performance: { hints: false }, // Bundles load locally, not over the network.
   infrastructureLogging: {
     level: 'info',
   },

@@ -11,8 +11,6 @@
 /artifacts
 *.pem
 *.crx
-*.xpi
-web-ext-artifacts/
 
 # misc
 .DS_Store
@@ -23,7 +21,6 @@ web-ext-artifacts/
 .env.production.local
 .history
 *.zip
-npm-debug.log*
 
 # secrets
 secrets.*.js

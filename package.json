@@ -22,10 +22,10 @@
     "clean": "node utils/clean.js",
     "prebuild": "npm run clean",
     "build": "node utils/build.js",
-    "package:chrome": "node utils/package-chrome.js",
+    "package:chrome": "node utils/verify-build.js chrome && node utils/package-chrome.js",
     "prebuild:firefox": "npm run clean",
     "build:firefox": "node utils/build.js --firefox",
-    "package:firefox": "node utils/package-firefox.js",
+    "package:firefox": "node utils/verify-build.js firefox && npx --yes web-ext@8.3.0 build --source-dir build --artifacts-dir artifacts/firefox --filename \"apple-hide-my-email-v{version}-firefox.zip\" --overwrite-dest --no-input",
     "start": "node utils/webserver.js",
     "start:firefox": "node utils/webserver.js --firefox",
     "lint": "eslint .",
@@ -72,7 +72,6 @@
     "terser-webpack-plugin": "^5.3.1",
     "ts-loader": "^9.2.6",
     "typescript": "^5.0.2",
-    "web-ext": "10.8.0",
     "webpack": "^5.68.0",
     "webpack-dev-server": "^6.1.0"
   }
