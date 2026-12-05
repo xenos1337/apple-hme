@@ -28,9 +28,12 @@ const applyFirefoxManifestTransformations = (manifest) => {
   const {
     background: { service_worker },
   } = manifest;
+  const firefoxManifest = { ...manifest };
+  // Chrome-only key, which Firefox warns about.
+  delete firefoxManifest.minimum_chrome_version;
 
   return {
-    ...manifest,
+    ...firefoxManifest,
     background: {
       scripts: [service_worker],
     },
@@ -255,11 +258,6 @@ const options = {
               })
             );
           },
-        },
-        {
-          from: 'src/rules.json',
-          to: path.join(__dirname, 'build'),
-          force: true,
         },
         {
           from: 'LICENSE',

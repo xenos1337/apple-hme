@@ -44,6 +44,7 @@ import {
   clearHmeListCache,
   updateCachedHmeList,
 } from '../../hmeCache';
+import { ensureHeaderRules } from '../../headerRules';
 
 const clientFromState = (clientState: ClientState): ICloudClient =>
   new ICloudClient(clientState.setupUrl, clientState.webservices, clientState);
@@ -575,6 +576,10 @@ browser.webRequest.onResponseStarted.addListener(
 );
 
 // ===== Lifecycle hooks =====
+
+// The header rules for iCloud requests are session rules, which the browser
+// clears when it closes, so they are installed whenever this script starts.
+ensureHeaderRules().catch(console.debug);
 
 // Create the context menu item and, on install and update, sync the extension
 // with the authentication state of the browser. If the user is already

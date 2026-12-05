@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { ensureHeaderRules } from './headerRules';
 
 // Class names are mangled by the production minifier, so every error class
 // sets its `name` explicitly instead of relying on `new.target.name`.
@@ -240,6 +241,10 @@ class ICloudClient {
       ...headers,
     };
     const endpoint = describeEndpoint(method, url);
+
+    // iCloud rejects requests without the headers these rules set.
+    await ensureHeaderRules();
+
     const signal = createTimeoutSignal(REQUEST_TIMEOUT_MS);
 
     let response: Response;
