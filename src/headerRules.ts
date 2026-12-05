@@ -67,3 +67,19 @@ export const ensureHeaderRules = (): Promise<void> => {
   }
   return headerRulesReady;
 };
+
+/**
+ * Removes the dynamic rules of older versions. They set the same headers on
+ * requests from any website and, unlike session rules, survive updates. This
+ * version adds no dynamic rules, so all of them are removed. Rule IDs only
+ * need to be unique within a ruleset, so the session rules above may reuse
+ * their IDs.
+ */
+export const removeDynamicRules = async (): Promise<void> => {
+  const rules = await browser.declarativeNetRequest.getDynamicRules();
+  if (rules.length > 0) {
+    await browser.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: rules.map(({ id }) => id),
+    });
+  }
+};

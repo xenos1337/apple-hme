@@ -30,6 +30,8 @@ import {
   CONTEXT_MENU_ITEM_ID,
   DEFAULT_LABEL_COPY,
   FIELD_TOO_SHORT_NOTIFICATION_COPY,
+  ICLOUD_ACCESS_CTA_COPY,
+  ICLOUD_ACCESS_NOTIFICATION_COPY,
   ICLOUD_UNREACHABLE_COPY,
   NOTIFICATION_MESSAGE_COPY,
   NOTIFICATION_TITLE_COPY,
@@ -44,24 +46,41 @@ import {
   clearHmeListCache,
   updateCachedHmeList,
 } from '../../hmeCache';
-import { ensureHeaderRules } from '../../headerRules';
+import { ensureHeaderRules, removeDynamicRules } from '../../headerRules';
+import { hasICloudAccess } from '../../permissions';
 
 const clientFromState = (clientState: ClientState): ICloudClient =>
   new ICloudClient(clientState.setupUrl, clientState.webservices, clientState);
 
+// Without access to iCloud, its requests fail whether or not the user is
+// signed in, so they say nothing about the session. The session is then
+// reported as 'noAccess' and left as it is.
+type SessionState = AuthState | 'noAccess';
+
 // Validates the stored session or, when there is none, looks for a signed-in
 // account on Apple's default and China setup services.
 const checkSession = async (): Promise<{
-  authState: AuthState;
+  authState: SessionState;
   client?: ICloudClient;
 }> => {
-  const clientState = await getBrowserStorageValue('clientState');
-  if (clientState === undefined) {
-    return detectAuthenticatedClient();
+  if (!(await hasICloudAccess())) {
+    return { authState: 'noAccess' };
   }
 
-  const client = clientFromState(clientState);
-  return { authState: await client.getAuthState(), client };
+  const clientState = await getBrowserStorageValue('clientState');
+  let session: { authState: AuthState; client?: ICloudClient };
+  if (clientState === undefined) {
+    session = await detectAuthenticatedClient();
+  } else {
+    const client = clientFromState(clientState);
+    session = { authState: await client.getAuthState(), client };
+  }
+
+  // Access may have been withdrawn while the session was checked.
+  if (session.authState === 'signedOut' && !(await hasICloudAccess())) {
+    return { authState: 'noAccess' };
+  }
+  return session;
 };
 
 const notify = (message: string): void => {
@@ -107,6 +126,28 @@ const CONTEXT_MENU_DOCUMENT_URL_PATTERNS = [
 // repeat on every wake of the background script.
 let contextMenuReady: Promise<void> = Promise.resolve();
 
+const CONTEXT_MENU_STATES = {
+  signedIn: { title: SIGNED_IN_CTA_COPY, enabled: true },
+  signedOut: { title: SIGNED_OUT_CTA_COPY, enabled: false },
+  noAccess: { title: ICLOUD_ACCESS_CTA_COPY, enabled: false },
+};
+
+// The menu item that matches the access to iCloud and the stored session.
+const currentContextMenuState = async (): Promise<
+  (typeof CONTEXT_MENU_STATES)[keyof typeof CONTEXT_MENU_STATES]
+> => {
+  const [hasAccess, clientState] = await Promise.all([
+    hasICloudAccess(),
+    getBrowserStorageValue('clientState'),
+  ]);
+  if (!hasAccess) {
+    return CONTEXT_MENU_STATES.noAccess;
+  }
+  return clientState === undefined
+    ? CONTEXT_MENU_STATES.signedOut
+    : CONTEXT_MENU_STATES.signedIn;
+};
+
 const createContextMenu = (): Promise<void> => {
   contextMenuReady = (async () => {
     // Firefox for Android has no context menus.
@@ -114,21 +155,19 @@ const createContextMenu = (): Promise<void> => {
       return;
     }
 
-    const [options, clientState] = await Promise.all([
+    const [options, menuState] = await Promise.all([
       getBrowserStorageValue('iCloudHmeOptions'),
-      getBrowserStorageValue('clientState'),
+      currentContextMenuState(),
     ]);
-    const isSignedIn = clientState !== undefined;
 
     await browser.contextMenus.removeAll();
     await new Promise<void>((resolve) => {
       browser.contextMenus.create(
         {
           id: CONTEXT_MENU_ITEM_ID,
-          title: isSignedIn ? SIGNED_IN_CTA_COPY : SIGNED_OUT_CTA_COPY,
+          ...menuState,
           contexts: ['editable'],
           documentUrlPatterns: CONTEXT_MENU_DOCUMENT_URL_PATTERNS,
-          enabled: isSignedIn,
           visible: normaliseOptions(options).autofill.contextMenu,
         },
         () => {
@@ -158,6 +197,10 @@ const updateContextMenu = async (
     .catch(console.debug);
 };
 
+const refreshContextMenu = async (): Promise<void> => {
+  await updateContextMenu(await currentContextMenuState());
+};
+
 // ===== Authentication state =====
 
 const performDeauthSideEffects = async (): Promise<void> => {
@@ -169,7 +212,7 @@ const performDeauthSideEffects = async (): Promise<void> => {
       console.debug
     ),
     clearHmeListCache().catch(console.debug),
-    updateContextMenu({ title: SIGNED_OUT_CTA_COPY, enabled: false }),
+    updateContextMenu(CONTEXT_MENU_STATES.signedOut),
   ]);
 };
 
@@ -184,7 +227,7 @@ const performAuthSideEffects = async (
 
   const previous = await getBrowserStorageValue('clientState');
   await setBrowserStorageValue('clientState', toClientState(client, previous));
-  await updateContextMenu({ title: SIGNED_IN_CTA_COPY, enabled: true });
+  await updateContextMenu(CONTEXT_MENU_STATES.signedIn);
 
   if (notifyIfNewSession && previous === undefined) {
     notify(NOTIFICATION_MESSAGE_COPY);
@@ -193,16 +236,18 @@ const performAuthSideEffects = async (
 
 // Brings the stored session and the context menu in line with iCloud. When
 // iCloud cannot be reached nothing changes, so a network problem never signs
-// the user out.
+// the user out. Without access to iCloud, only the menu item changes.
 const syncAuthState = async (
   options: { notifyIfNewSession?: boolean } = {}
-): Promise<AuthState> => {
+): Promise<SessionState> => {
   const { authState, client } = await checkSession();
 
   if (authState === 'authenticated' && client !== undefined) {
     await performAuthSideEffects(client, options);
   } else if (authState === 'signedOut') {
     await performDeauthSideEffects();
+  } else if (authState === 'noAccess') {
+    await updateContextMenu(CONTEXT_MENU_STATES.noAccess);
   }
 
   return authState;
@@ -228,7 +273,7 @@ const syncSignOut = async (): Promise<void> => {
     return;
   }
 
-  if ((await clientFromState(clientState).getAuthState()) === 'signedOut') {
+  if ((await checkSession()).authState === 'signedOut') {
     await performDeauthSideEffects();
   }
 };
@@ -330,6 +375,11 @@ const autofillNewAddress = async ({
   try {
     const session = await checkSession();
 
+    if (session.authState === 'noAccess') {
+      await reportFailure(ICLOUD_ACCESS_NOTIFICATION_COPY);
+      return;
+    }
+
     if (session.authState === 'signedOut') {
       await performDeauthSideEffects();
       await reportFailure(SIGNED_OUT_NOTIFICATION_COPY);
@@ -404,6 +454,15 @@ const onContextMenuClicked = async (
     !(isWebUrl(documentUrl) || isUserGuideUrl(documentUrl))
   ) {
     notify(AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY);
+    return;
+  }
+
+  // Without access to iCloud no address can be created, so the field is left
+  // alone. The menu item may not have been updated yet when access was
+  // withdrawn.
+  if (!(await hasICloudAccess())) {
+    notify(ICLOUD_ACCESS_NOTIFICATION_COPY);
+    await refreshContextMenu();
     return;
   }
 
@@ -605,6 +664,25 @@ browser.runtime.onStartup.addListener(() => {
   syncAuthState().catch(console.debug);
 });
 
+// Once the user allows access to iCloud, for example from the popup, the
+// header rules, the menu item and the session are brought up to date. When
+// access is withdrawn, only the menu item changes: the stored session and
+// addresses are kept for when access is allowed again.
+browser.permissions.onAdded.addListener(() => {
+  queueAuthSync('accessChange', async () => {
+    if (!(await hasICloudAccess())) {
+      return;
+    }
+    await ensureHeaderRules().catch(console.debug);
+    await refreshContextMenu();
+    await syncAuthState({ notifyIfNewSession: true });
+  });
+});
+
+browser.permissions.onRemoved.addListener(() => {
+  refreshContextMenu().catch(console.debug);
+});
+
 // Present the user with a getting-started guide.
 browser.runtime.onInstalled.addListener(
   async (details: browser.Runtime.OnInstalledDetailsType) => {
@@ -638,3 +716,18 @@ browser.runtime.onInstalled.addListener(
     }
   }
 );
+
+// Older versions added header rules as dynamic rules, which persist across
+// updates and applied to requests from any website. They are removed after
+// an update and, in case that failed, whenever the browser starts.
+browser.runtime.onInstalled.addListener(
+  (details: browser.Runtime.OnInstalledDetailsType) => {
+    if (details.reason === 'update') {
+      removeDynamicRules().catch(console.debug);
+    }
+  }
+);
+
+browser.runtime.onStartup.addListener(() => {
+  removeDynamicRules().catch(console.debug);
+});

@@ -7,6 +7,10 @@ export const CONTEXT_MENU_ITEM_ID = browser.runtime.id.concat(
 
 export const SIGNED_OUT_CTA_COPY = 'Please sign-in to iCloud';
 export const SIGNED_IN_CTA_COPY = 'Generate and reserve Hide My Email address';
+export const ICLOUD_ACCESS_CTA_COPY =
+  'Allow iCloud access in the extension popup';
+export const ICLOUD_ACCESS_NOTIFICATION_COPY =
+  'Allow iCloud access in the extension popup to create addresses.';
 export const NOTIFICATION_MESSAGE_COPY = 'Apple Hide My Email is ready to use!';
 export const NOTIFICATION_TITLE_COPY = 'Apple Hide My Email';
 export const SIGNED_OUT_NOTIFICATION_COPY =

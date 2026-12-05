@@ -15,6 +15,7 @@ import {
   faSearch,
   faSignOut,
   faTrashAlt,
+  faUnlock,
   IconDefinition,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
@@ -73,6 +74,7 @@ import isEqual from 'lodash.isequal';
 import browser from 'webextension-polyfill';
 import { isFirefox } from '../../browserUtils';
 import { useBrowserStorageState } from '../../hooks';
+import { hasICloudAccess, requestICloudAccess } from '../../permissions';
 import {
   CONTEXT_MENU_ITEM_ID,
   ICLOUD_UNREACHABLE_COPY,
@@ -198,6 +200,74 @@ const useIsMountedRef = () => {
   }, []);
 
   return isMountedRef;
+};
+
+const ACCESS_DENIED_COPY =
+  "Access wasn't allowed. The extension can't reach iCloud without it.";
+const ACCESS_REQUEST_FAILED_COPY = "Couldn't ask for access. Please try again.";
+
+// Shown while the extension may not access iCloud, for example after the user
+// revoked its access in Firefox or limited its site access in Chromium.
+const AccessInstructions = (props: { onGranted: () => void }) => {
+  const { onGranted } = props;
+  const [isRequesting, setIsRequesting] = useState(false);
+  const [error, setError] = useState<string>();
+  const isMountedRef = useIsMountedRef();
+
+  const onAllowClick = () => {
+    // Browsers only prompt during the click, so this call must come first.
+    // When Firefox closes the popup to prompt, the next one finds the access.
+    const request = requestICloudAccess();
+    setIsRequesting(true);
+    setError(undefined);
+    request
+      .then((granted) => {
+        if (!isMountedRef.current) return;
+        if (granted) {
+          onGranted();
+        } else {
+          setError(ACCESS_DENIED_COPY);
+        }
+      })
+      .catch((e) => {
+        console.debug('Could not request access to iCloud', e);
+        if (isMountedRef.current) setError(ACCESS_REQUEST_FAILED_COPY);
+      })
+      .finally(() => {
+        if (isMountedRef.current) setIsRequesting(false);
+      });
+  };
+
+  return (
+    <TitledComponent
+      title="Apple Hide My Email"
+      subtitle="Allow access to iCloud"
+      hideHeader
+    >
+      <div className="space-y-4 p-4">
+        <div className="space-y-2 text-pretty text-sm leading-5">
+          <p>
+            Allow access to iCloud so the extension can create and manage your
+            Hide My Email addresses.
+          </p>
+          <p className="text-muted-light dark:text-muted-dark">
+            This only covers icloud.com and icloud.com.cn.
+            {isFirefox &&
+              ' If this popup closes, open it again after allowing access.'}
+          </p>
+        </div>
+        <LoadingButton
+          type="button"
+          loading={isRequesting}
+          onClick={onAllowClick}
+        >
+          <FontAwesomeIcon icon={faUnlock} />
+          Allow access
+        </LoadingButton>
+        {error && <ErrorMessage>{error}</ErrorMessage>}
+      </div>
+    </TitledComponent>
+  );
 };
 
 const FEEDBACK_DURATION_MS = 1600;
@@ -1917,12 +1987,52 @@ const Popup = () => {
   const [isChecking, setIsChecking] = useState(false);
   const [isUnreachable, setIsUnreachable] = useState(false);
   const [viewKey, setViewKey] = useState(0);
+  // Whether the extension may access iCloud; undefined until checked.
+  const [hasAccess, setHasAccess] = useState<boolean>();
+  // Only the latest access check may update the popup.
+  const latestAccessCheckRef = useRef(0);
   // Only the latest session check may update the popup.
   const latestCheckRef = useRef(0);
   // The identity of the last stored session that was checked, so that the
   // popup's own updates to clientState do not trigger another validation.
   const checkedIdentityRef = useRef<string>();
   const hasCheckedOnOpenRef = useRef(false);
+
+  const checkAccess = useCallback(async (): Promise<boolean> => {
+    const checkId = ++latestAccessCheckRef.current;
+    const granted = await hasICloudAccess();
+    if (checkId === latestAccessCheckRef.current) setHasAccess(granted);
+    return granted;
+  }, []);
+
+  // Access is checked before the session, and again whenever the extension's
+  // permissions change while the popup is open.
+  useEffect(() => {
+    const onPermissionsChanged = () => {
+      checkAccess().catch(console.error);
+    };
+
+    onPermissionsChanged();
+    browser.permissions.onAdded.addListener(onPermissionsChanged);
+    browser.permissions.onRemoved.addListener(onPermissionsChanged);
+    return () => {
+      browser.permissions.onAdded.removeListener(onPermissionsChanged);
+      browser.permissions.onRemoved.removeListener(onPermissionsChanged);
+    };
+  }, [checkAccess]);
+
+  // Without access, iCloud rejects every request, which says nothing about
+  // the session. Running checks are therefore ignored, and the session is
+  // checked again once access is allowed.
+  useEffect(() => {
+    if (hasAccess !== false) return;
+
+    latestCheckRef.current += 1;
+    hasCheckedOnOpenRef.current = false;
+    checkedIdentityRef.current = undefined;
+    setIsChecking(false);
+    setIsUnreachable(false);
+  }, [hasAccess]);
 
   // Looks for a signed-in account on Apple's default and China setup
   // services when no session is stored.
@@ -1947,13 +2057,17 @@ const Popup = () => {
   }, [setClientState]);
 
   // Clears the stored session and the cached addresses once iCloud has
-  // rejected the session, which shows the sign-in instructions.
-  const clearRejectedSession = useCallback(() => {
+  // rejected the session, which shows the sign-in instructions. If access to
+  // iCloud was withdrawn meanwhile, the rejection does not count, and the
+  // access instructions are shown instead.
+  const clearRejectedSession = useCallback(async (): Promise<void> => {
+    if (!(await checkAccess())) return;
+
     checkedIdentityRef.current = undefined;
     setState(PopupState.SignedOut);
     setClientState(undefined);
     performDeauthSideEffects();
-  }, [setClientState, setState]);
+  }, [checkAccess, setClientState, setState]);
 
   // Only a confirmed sign-out leaves the signed-in views. When iCloud cannot
   // be reached, the session and the cached addresses are kept.
@@ -1968,7 +2082,7 @@ const Popup = () => {
 
         setIsUnreachable(authState === 'unknown');
         if (authState === 'signedOut') {
-          clearRejectedSession();
+          await clearRejectedSession();
         } else if (authState === 'authenticated') {
           const nextClientState = toClientState(client, storedState);
           const nextIdentityKey = clientIdentityKey(nextClientState);
@@ -1992,11 +2106,13 @@ const Popup = () => {
     latestCheckRef.current += 1;
     setIsChecking(false);
     setIsUnreachable(false);
-    clearRejectedSession();
+    clearRejectedSession().catch(console.error);
   }, [clearRejectedSession]);
 
   useEffect(() => {
-    if (isClientStateLoading || hasCheckedOnOpenRef.current) return;
+    if (!hasAccess || isClientStateLoading || hasCheckedOnOpenRef.current) {
+      return;
+    }
     hasCheckedOnOpenRef.current = true;
 
     if (clientState === undefined) {
@@ -2004,17 +2120,19 @@ const Popup = () => {
     } else {
       setIsOpening(false);
     }
-  }, [clientState, isClientStateLoading, detectSession]);
+  }, [hasAccess, clientState, isClientStateLoading, detectSession]);
 
   useEffect(() => {
-    if (isClientStateLoading || clientState === undefined) return;
+    if (!hasAccess || isClientStateLoading || clientState === undefined) {
+      return;
+    }
 
     const identityKey = clientIdentityKey(clientState);
     if (checkedIdentityRef.current === identityKey) return;
     checkedIdentityRef.current = identityKey;
 
     validateSession(clientState).catch(console.error);
-  }, [clientState, isClientStateLoading, validateSession]);
+  }, [hasAccess, clientState, isClientStateLoading, validateSession]);
 
   useEffect(() => {
     if (state === PopupState.Authenticated) {
@@ -2025,9 +2143,10 @@ const Popup = () => {
   }, [state]);
 
   if (
+    hasAccess === undefined ||
     isStateLoading ||
     isClientStateLoading ||
-    (clientState === undefined && isOpening)
+    (hasAccess && clientState === undefined && isOpening)
   ) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-background-light p-4 text-text-light dark:bg-background-dark dark:text-text-dark">
@@ -2041,8 +2160,11 @@ const Popup = () => {
       ? PopupState.AuthenticatedAndManaging
       : (state as PopupState);
 
+  // Without access, the stored session is kept but not used.
   const isAuthenticated =
-    clientState !== undefined && currentState !== PopupState.SignedOut;
+    hasAccess &&
+    clientState !== undefined &&
+    currentState !== PopupState.SignedOut;
   const optionsClient =
     clientState?.setupUrl !== undefined ? client : undefined;
   // Until the user navigates, show the view saved in popupState so that a
@@ -2092,6 +2214,16 @@ const Popup = () => {
   const onCreateAddress = () => onNavigate('generator');
 
   const renderActiveView = () => {
+    if (!hasAccess) {
+      return (
+        <AccessInstructions
+          onGranted={() => {
+            checkAccess().catch(console.error);
+          }}
+        />
+      );
+    }
+
     if (!isAuthenticated) {
       return transitionToNextStateElement(
         PopupState.SignedOut,
