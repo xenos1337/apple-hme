@@ -177,6 +177,20 @@ const syncSignIn = async (
   }
 };
 
+// Called after the user signs out on icloud.com. The stored session is only
+// dropped once iCloud confirms that it has ended, so the request alone never
+// signs the user out.
+const syncSignOut = async (): Promise<void> => {
+  const clientState = await getBrowserStorageValue('clientState');
+  if (clientState === undefined) {
+    return;
+  }
+
+  if ((await clientFromState(clientState).getAuthState()) === 'signedOut') {
+    await performDeauthSideEffects();
+  }
+};
+
 // The following callback detects changes in the autofill config of the user
 // and acts accordingly. In particular:
 // * it hides the context menu item when the user un-checks the context menu option.
@@ -266,19 +280,123 @@ if (browser.contextMenus) {
 
 // ===== Non-blocking webrequest listeners (used for syncing the authentication state of the user) =====
 
+type AuthRequestDetails = browser.WebRequest.OnResponseStartedDetailsType;
+
+const ICLOUD_WEB_HOSTS = ['icloud.com', 'icloud.com.cn'];
+
+// Opaque origins, such as those of sandboxed frames, are reported as 'null',
+// which is not a valid URL and is therefore rejected.
+const isICloudWebPage = (value: string): boolean => {
+  try {
+    const { protocol, hostname } = new URL(value);
+    return (
+      protocol === 'https:' &&
+      ICLOUD_WEB_HOSTS.some(
+        (host) => hostname === host || hostname.endsWith(`.${host}`)
+      )
+    );
+  } catch {
+    return false;
+  }
+};
+
+// Any website can make the browser request these iCloud URLs, for example
+// through an image in a sandboxed frame, for which Chrome checks host access
+// against the request URL only. Only sign-ins and sign-outs made by the
+// icloud.com web app in a regular browsing context are therefore trusted.
+const isICloudWebAppRequest = async (
+  details: AuthRequestDetails
+): Promise<boolean> => {
+  const { statusCode, method, tabId, cookieStoreId, incognito } = details;
+
+  // Failed requests do not change the session.
+  if (statusCode < 200 || statusCode > 299) {
+    return false;
+  }
+
+  // icloud.com signs in and out with POST requests. Other methods, such as
+  // GET for images or Firefox's OPTIONS preflights, are ignored.
+  if (method !== 'POST') {
+    return false;
+  }
+
+  // Requests outside a tab, such as those of workers or other extensions,
+  // are ignored.
+  if (tabId < 0) {
+    return false;
+  }
+
+  // The request must come from an icloud.com page. Chrome reports its origin
+  // in `initiator` (left out when the extension cannot access it), Firefox
+  // its URL in `originUrl` and `documentUrl`.
+  const sources = [
+    details.initiator,
+    details.originUrl,
+    details.documentUrl,
+  ].filter((source): source is string => typeof source === 'string');
+  if (sources.length === 0 || !sources.every(isICloudWebPage)) {
+    return false;
+  }
+
+  // The extension uses the default cookie store, so Firefox container tabs
+  // have sessions of their own.
+  if (cookieStoreId !== undefined && cookieStoreId !== 'firefox-default') {
+    return false;
+  }
+
+  // So do private windows. Firefox reports this in `incognito`; Chrome does
+  // not, so the tab is looked up there.
+  if (incognito !== undefined) {
+    return !incognito;
+  }
+  try {
+    return !(await browser.tabs.get(tabId)).incognito;
+  } catch {
+    return false;
+  }
+};
+
+// Session checks triggered by icloud.com run one at a time and in order, so a
+// slow sign-out check cannot undo a later sign-in. An event that arrives while
+// a check of the same kind is still waiting shares that check, so a burst of
+// requests costs at most one check beyond the one that is running.
+let authSyncQueue: Promise<void> = Promise.resolve();
+const waitingAuthSyncs = new Map<string, Promise<void>>();
+
+const queueAuthSync = (
+  key: string,
+  sync: () => Promise<void>
+): Promise<void> => {
+  const waiting = waitingAuthSyncs.get(key);
+  if (waiting !== undefined) {
+    return waiting;
+  }
+
+  const run = authSyncQueue
+    .then(() => {
+      // From now on this check may miss newer events, which queue another.
+      waitingAuthSyncs.delete(key);
+      return sync();
+    })
+    .catch(console.debug);
+  waitingAuthSyncs.set(key, run);
+  authSyncQueue = run;
+  return run;
+};
+
 // The extension needs to be in sync with the icloud.com authentication state of the browser.
 // For example, when the user is authenticated we need to render the context menu item
 // as enabled.
 browser.webRequest.onResponseStarted.addListener(
-  async (details: browser.WebRequest.OnResponseStartedDetailsType) => {
-    const { statusCode, url } = details;
-    if (statusCode < 200 && statusCode > 299) {
-      console.debug('Request failed', details);
+  async (details: AuthRequestDetails) => {
+    if (!(await isICloudWebAppRequest(details))) {
       return;
     }
 
-    const setupUrl = url.split('/accountLogin')[0] as ICloudClient['setupUrl'];
-    await syncSignIn(setupUrl);
+    const setupUrl = details.url.split(
+      '/accountLogin'
+    )[0] as ICloudClient['setupUrl'];
+    await queueAuthSync(`signIn:${setupUrl}`, () => syncSignIn(setupUrl));
   },
   {
     urls: [
@@ -292,14 +410,12 @@ browser.webRequest.onResponseStarted.addListener(
 // When the user signs out of their account through icloud.com, we should
 // perform various side effects (e.g. disabling the context menu item)
 browser.webRequest.onResponseStarted.addListener(
-  async (details: browser.WebRequest.OnResponseStartedDetailsType) => {
-    const { statusCode } = details;
-    if (statusCode < 200 && statusCode > 299) {
-      console.debug('Request failed', details);
+  async (details: AuthRequestDetails) => {
+    if (!(await isICloudWebAppRequest(details))) {
       return;
     }
 
-    await performDeauthSideEffects();
+    await queueAuthSync('signOut', syncSignOut);
   },
   {
     urls: [`${DEFAULT_SETUP_URL}/logout*`, `${CN_SETUP_URL}/logout*`],
