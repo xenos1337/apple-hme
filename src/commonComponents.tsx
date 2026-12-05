@@ -82,6 +82,86 @@ export const ErrorMessage = (props: { children?: React.ReactNode }) => {
   );
 };
 
+type ErrorBoundaryProps = {
+  children?: React.ReactNode;
+  // Clears saved state that could cause the same error again. Offered as a
+  // second action next to "Try again" when set.
+  onReset?: () => Promise<void>;
+  resetLabel?: string;
+};
+
+type ErrorBoundaryState = {
+  hasError: boolean;
+  isResetting: boolean;
+};
+
+export class ErrorBoundary extends React.Component<
+  ErrorBoundaryProps,
+  ErrorBoundaryState
+> {
+  state: ErrorBoundaryState = { hasError: false, isResetting: false };
+
+  static getDerivedStateFromError(): Partial<ErrorBoundaryState> {
+    return { hasError: true };
+  }
+
+  private tryAgain = () => {
+    this.setState({ hasError: false, isResetting: false });
+  };
+
+  private reset = async () => {
+    this.setState({ isResetting: true });
+    try {
+      await this.props.onReset?.();
+    } catch (e) {
+      console.error(e);
+    }
+    this.tryAgain();
+  };
+
+  render() {
+    if (!this.state.hasError) {
+      return this.props.children;
+    }
+
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-background-light p-6 text-center text-text-light dark:bg-background-dark dark:text-text-dark">
+        <div className="space-y-1">
+          <h1 className="text-lg font-semibold">Something went wrong</h1>
+          <p className="text-pretty text-sm leading-5 text-muted-light dark:text-muted-dark">
+            An unexpected problem occurred.
+            {this.props.onReset &&
+              ' If it keeps happening, reset to start over.'}
+          </p>
+        </div>
+        <div
+          className={`grid w-full gap-3 ${
+            this.props.onReset ? 'grid-cols-2' : 'grid-cols-1'
+          }`}
+        >
+          <LoadingButton
+            type="button"
+            loading={false}
+            disabled={this.state.isResetting}
+            onClick={this.tryAgain}
+          >
+            Try again
+          </LoadingButton>
+          {this.props.onReset && (
+            <LoadingButton
+              type="button"
+              loading={this.state.isResetting}
+              onClick={this.reset}
+            >
+              {this.props.resetLabel || 'Reset'}
+            </LoadingButton>
+          )}
+        </div>
+      </div>
+    );
+  }
+}
+
 export const TitledComponent = (props: {
   title: string;
   subtitle: string;

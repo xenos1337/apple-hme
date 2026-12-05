@@ -34,10 +34,13 @@ import {
   ThemeSwitch,
   TitledComponent,
 } from '../../commonComponents';
+import { toUserMessage } from '../../errorMessages';
 import ICloudClient, {
   AuthState,
   detectAuthenticatedClient,
   HmeEmail,
+  isAuthError,
+  ListHmeResult,
   PremiumMailSettings,
 } from '../../iCloudClient';
 import { MessageType, sendMessageToTab } from '../../messages';
@@ -297,7 +300,11 @@ const SignOutButton = (props: {
 
 const DEFAULT_HME_NOTE = 'Generated with Apple Hide My Email extension';
 
-const HmeGenerator = (props: { client: ICloudClient }) => {
+const HmeGenerator = (props: {
+  client: ICloudClient;
+  onSessionExpired: () => void;
+}) => {
+  const { onSessionExpired } = props;
   const [hmeEmail, setHmeEmail] = useState<string>();
   const [hmeError, setHmeError] = useState<string>();
 
@@ -322,25 +329,33 @@ const HmeGenerator = (props: { client: ICloudClient }) => {
     };
   }, []);
 
-  const generateHmeEmail = useCallback(async (client: ICloudClient) => {
-    // Only the latest request may update the address, so an earlier response
-    // cannot replace the address the user is about to reserve.
-    const requestId = ++latestGenerateRequestRef.current;
-    const isLatestRequest = () =>
-      isMountedRef.current && requestId === latestGenerateRequestRef.current;
+  const generateHmeEmail = useCallback(
+    async (client: ICloudClient) => {
+      // Only the latest request may update the address, so an earlier
+      // response cannot replace the address the user is about to reserve.
+      const requestId = ++latestGenerateRequestRef.current;
+      const isLatestRequest = () =>
+        isMountedRef.current && requestId === latestGenerateRequestRef.current;
 
-    setHmeError(undefined);
-    setIsEmailRefreshSubmitting(true);
-    try {
-      const pms = new PremiumMailSettings(client);
-      const generatedHme = await pms.generateHme();
-      if (isLatestRequest()) setHmeEmail(generatedHme);
-    } catch (e) {
-      if (isLatestRequest()) setHmeError(e.toString());
-    } finally {
-      if (isLatestRequest()) setIsEmailRefreshSubmitting(false);
-    }
-  }, []);
+      setHmeError(undefined);
+      setIsEmailRefreshSubmitting(true);
+      try {
+        const pms = new PremiumMailSettings(client);
+        const generatedHme = await pms.generateHme();
+        if (isLatestRequest()) setHmeEmail(generatedHme);
+      } catch (e) {
+        if (!isLatestRequest()) return;
+        if (isAuthError(e)) {
+          onSessionExpired();
+        } else {
+          setHmeError(toUserMessage(e));
+        }
+      } finally {
+        if (isLatestRequest()) setIsEmailRefreshSubmitting(false);
+      }
+    },
+    [onSessionExpired]
+  );
 
   useEffect(() => {
     generateHmeEmail(props.client);
@@ -391,7 +406,11 @@ const HmeGenerator = (props: { client: ICloudClient }) => {
         setLabel(undefined);
         setNote(DEFAULT_HME_NOTE);
       } catch (e) {
-        setReserveError(e.toString());
+        if (isAuthError(e)) {
+          onSessionExpired();
+        } else {
+          setReserveError(toUserMessage(e));
+        }
       }
     }
     setIsUseSubmitting(false);
@@ -502,6 +521,7 @@ const HmeDetails = (props: {
   client: ICloudClient;
   activationCallback: () => void;
   deletionCallback: () => void;
+  onSessionExpired: () => void;
 }) => {
   const [isActivateSubmitting, setIsActivateSubmitting] = useState(false);
   const [isDeleteSubmitting, setIsDeleteSubmitting] = useState(false);
@@ -514,6 +534,14 @@ const HmeDetails = (props: {
     setIsDeleteSubmitting(false);
   }, [props.hme]);
 
+  const handleError = (e: unknown) => {
+    if (isAuthError(e)) {
+      props.onSessionExpired();
+    } else {
+      setError(toUserMessage(e));
+    }
+  };
+
   const onActivationClick = async () => {
     setIsActivateSubmitting(true);
     try {
@@ -525,7 +553,7 @@ const HmeDetails = (props: {
       }
       props.activationCallback();
     } catch (e) {
-      setError(e.toString());
+      handleError(e);
     } finally {
       setIsActivateSubmitting(false);
     }
@@ -538,7 +566,7 @@ const HmeDetails = (props: {
       await pms.deleteHme(props.hme.anonymousId);
       props.deletionCallback();
     } catch (e) {
-      setError(e.toString());
+      handleError(e);
     } finally {
       setIsDeleteSubmitting(false);
     }
@@ -667,6 +695,7 @@ const HmeListItem = (props: {
   onToggleSettings: () => void;
   activationCallback: () => void;
   deletionCallback: () => void;
+  onSessionExpired: () => void;
 }) => {
   const [isCopied, setIsCopied] = useState(false);
   const [isAutofillSubmitting, setIsAutofillSubmitting] = useState(false);
@@ -700,7 +729,9 @@ const HmeListItem = (props: {
 
   const iconButtonClassName =
     'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-light dark:text-muted-dark hover:bg-surface-light dark:hover:bg-surface-dark hover:text-primary-light dark:hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary-light/30 dark:focus:ring-white/20';
-  const labelInitial = props.hme.label.trim().charAt(0).toUpperCase() || '@';
+  // Cached addresses come from storage, which may hold malformed values.
+  const label = String(props.hme.label ?? '');
+  const labelInitial = label.trim().charAt(0).toUpperCase() || '@';
 
   return (
     <article
@@ -716,7 +747,7 @@ const HmeListItem = (props: {
           className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary-light/30 dark:focus:ring-white/20"
           onClick={props.onToggleSettings}
           aria-expanded={props.isExpanded}
-          aria-label={`View settings for ${props.hme.label}`}
+          aria-label={`View settings for ${label}`}
         >
           <span
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-semibold ${
@@ -734,7 +765,7 @@ const HmeListItem = (props: {
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-2">
               <span className="truncate text-sm font-semibold text-text-light dark:text-text-dark">
-                {props.hme.label}
+                {label}
               </span>
               {!props.hme.isActive && (
                 <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-red-600 dark:text-red-300">
@@ -792,6 +823,7 @@ const HmeListItem = (props: {
             hme={props.hme}
             activationCallback={props.activationCallback}
             deletionCallback={props.deletionCallback}
+            onSessionExpired={props.onSessionExpired}
           />
         </div>
       )}
@@ -799,40 +831,68 @@ const HmeListItem = (props: {
   );
 };
 
-const HmeManager = (props: { client: ICloudClient }) => {
+// A cached list that cannot be read or has an unexpected shape is ignored, so
+// that the list is loaded from iCloud instead.
+const readCachedHmeList = async (
+  client: ICloudClient
+): Promise<ListHmeResult | undefined> => {
+  try {
+    const cached = await getCachedHmeList(client);
+    const { hmeEmails, forwardToEmails }: Partial<ListHmeResult> = cached ?? {};
+    if (
+      Array.isArray(hmeEmails) &&
+      hmeEmails.every((hme) => typeof hme === 'object' && hme !== null) &&
+      (forwardToEmails === undefined || Array.isArray(forwardToEmails))
+    ) {
+      return cached;
+    }
+  } catch (e) {
+    console.debug('Could not read the cached addresses', e);
+  }
+  return undefined;
+};
+
+const sortByNewest = (hmeEmails: HmeEmail[]): HmeEmail[] =>
+  [...hmeEmails].sort((a, b) => b.createTimestamp - a.createTimestamp);
+
+const REFRESH_FAILED_COPY = "Couldn't refresh — showing saved addresses";
+
+const HmeManager = (props: {
+  client: ICloudClient;
+  isUnreachable: boolean;
+  onSessionExpired: () => void;
+}) => {
+  const { onSessionExpired } = props;
   const [fetchedHmeEmails, setFetchedHmeEmails] = useState<HmeEmail[]>();
+  // Shown in place of the list when there is nothing to show, and as a
+  // notice above it when saved addresses are shown instead.
   const [hmeEmailsError, setHmeEmailsError] = useState<string>();
   const [isFetching, setIsFetching] = useState(true);
+  const [fetchCount, setFetchCount] = useState(0);
   const [searchPrompt, setSearchPrompt] = useState<string>();
   const [expandedHmeId, setExpandedHmeId] = useState<string>();
 
   useEffect(() => {
     let isMounted = true;
     const fetchHmeList = async () => {
-      setHmeEmailsError(undefined);
-      const cached = await getCachedHmeList(props.client);
-      if (!isMounted) return;
-
-      if (cached) {
-        setFetchedHmeEmails(
-          [...cached.hmeEmails].sort(
-            (a, b) => b.createTimestamp - a.createTimestamp
-          )
-        );
-        setIsFetching(false);
-      }
-
+      setIsFetching(true);
       try {
+        const cached = await readCachedHmeList(props.client);
+        if (!isMounted) return;
+        if (cached) setFetchedHmeEmails(sortByNewest(cached.hmeEmails));
+
         const result = await refreshHmeListCache(props.client);
         if (isMounted) {
-          setFetchedHmeEmails(
-            [...result.hmeEmails].sort(
-              (a, b) => b.createTimestamp - a.createTimestamp
-            )
-          );
+          setFetchedHmeEmails(sortByNewest(result.hmeEmails));
+          setHmeEmailsError(undefined);
         }
       } catch (e) {
-        if (!cached && isMounted) setHmeEmailsError(e.toString());
+        if (!isMounted) return;
+        if (isAuthError(e)) {
+          onSessionExpired();
+        } else {
+          setHmeEmailsError(toUserMessage(e));
+        }
       } finally {
         if (isMounted) setIsFetching(false);
       }
@@ -842,7 +902,27 @@ const HmeManager = (props: { client: ICloudClient }) => {
     return () => {
       isMounted = false;
     };
-  }, [props.client]);
+  }, [props.client, onSessionExpired, fetchCount]);
+
+  const onRetryClick = () => setFetchCount((count) => count + 1);
+
+  // While iCloud is unreachable, the popup shows its own notice and Retry.
+  const refreshNotice = hmeEmailsError !== undefined &&
+    !props.isUnreachable && (
+      <ErrorMessage>
+        <div className="flex items-center justify-between gap-2">
+          <span>{REFRESH_FAILED_COPY}</span>
+          <FooterButton
+            type="button"
+            label="Retry"
+            icon={faRefresh}
+            className="shrink-0"
+            disabled={isFetching}
+            onClick={onRetryClick}
+          />
+        </div>
+      </ErrorMessage>
+    );
 
   const activationCallbackFactory = (hmeEmail: HmeEmail) => () => {
     const newHmeEmail = { ...hmeEmail, isActive: !hmeEmail.isActive };
@@ -907,6 +987,7 @@ const HmeManager = (props: { client: ICloudClient }) => {
             {searchBox}
           </div>
           <div className="space-y-2 px-3 pt-3 pb-3">
+            {refreshNotice}
             {hmeEmails.length === 0 && searchPrompt
               ? noSearchResult
               : hmeEmails.map((hme) => (
@@ -924,6 +1005,7 @@ const HmeManager = (props: { client: ICloudClient }) => {
                     }
                     activationCallback={activationCallbackFactory(hme)}
                     deletionCallback={deletionCallbackFactory(hme)}
+                    onSessionExpired={onSessionExpired}
                   />
                 ))}
           </div>
@@ -939,7 +1021,7 @@ const HmeManager = (props: { client: ICloudClient }) => {
   );
 
   const resolveMainChildComponent = (): ReactNode => {
-    if (isFetching) {
+    if (fetchedHmeEmails === undefined && isFetching) {
       return (
         <div className="flex h-[409px] items-center justify-center">
           <LoadingIndicator label="Loading addresses" />
@@ -947,12 +1029,31 @@ const HmeManager = (props: { client: ICloudClient }) => {
       );
     }
 
-    if (hmeEmailsError) {
-      return <ErrorMessage>{hmeEmailsError}</ErrorMessage>;
+    if (fetchedHmeEmails === undefined && hmeEmailsError !== undefined) {
+      return (
+        <div className="space-y-3">
+          <ErrorMessage>{hmeEmailsError}</ErrorMessage>
+          {!props.isUnreachable && (
+            <LoadingButton
+              type="button"
+              loading={isFetching}
+              onClick={onRetryClick}
+            >
+              <FontAwesomeIcon icon={faRefresh} className="mr-1" />
+              Retry
+            </LoadingButton>
+          )}
+        </div>
+      );
     }
 
     if (!fetchedHmeEmails || fetchedHmeEmails.length === 0) {
-      return emptyState;
+      return (
+        <div className="space-y-3">
+          {refreshNotice}
+          {emptyState}
+        </div>
+      );
     }
 
     return hmeListGrid(fetchedHmeEmails);
@@ -1026,20 +1127,31 @@ const requireClient = (client: ICloudClient | undefined): ICloudClient => {
   return client;
 };
 
+type SessionProps = {
+  isUnreachable: boolean;
+  onSessionExpired: () => void;
+};
+
 const transitionToNextStateElement = (
   state: PopupState,
   client: ICloudClient | undefined,
-  signInProps: SignInInstructionsProps
+  signInProps: SignInInstructionsProps,
+  sessionProps: SessionProps
 ): ReactElement => {
   switch (state) {
     case PopupState.SignedOut: {
       return <SignInInstructions {...signInProps} />;
     }
     case PopupState.Authenticated: {
-      return <HmeGenerator client={requireClient(client)} />;
+      return (
+        <HmeGenerator
+          client={requireClient(client)}
+          onSessionExpired={sessionProps.onSessionExpired}
+        />
+      );
     }
     case PopupState.AuthenticatedAndManaging: {
-      return <HmeManager client={requireClient(client)} />;
+      return <HmeManager client={requireClient(client)} {...sessionProps} />;
     }
     default: {
       const exhaustivenessCheck: never = state;
@@ -1070,7 +1182,8 @@ const Disclaimer = () => {
 const SELECT_FWD_TO_SIGNED_OUT_CTA_COPY =
   'To select a new Forward-To address, you first need to sign-in by following the instructions on the extension pop-up.';
 
-const SelectFwdToForm = () => {
+const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
+  const { onSessionExpired } = props;
   const [selectedFwdToEmail, setSelectedFwdToEmail] = useState<string>();
   const [fwdToEmails, setFwdToEmails] = useState<string[]>();
   const [isFetching, setIsFetching] = useState(true);
@@ -1088,51 +1201,51 @@ const SelectFwdToForm = () => {
       setIsUnreachable(false);
       setIsFetching(true);
 
-      if (clientState?.setupUrl === undefined) {
-        setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-        setIsFetching(false);
-        return;
-      }
-
-      const client = new ICloudClient(
-        clientState.setupUrl,
-        clientState.webservices,
-        clientState
-      );
-      const cached = await getCachedHmeList(client);
-      if (cached && isMounted) {
-        setFwdToEmails(cached.forwardToEmails);
-        setSelectedFwdToEmail(cached.selectedForwardTo);
-        setIsFetching(false);
-      }
-      const authState = await client.getAuthState();
-      if (!isMounted) return;
-
-      if (authState === 'signedOut') {
-        setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-        setIsFetching(false);
-        return;
-      }
-
-      if (authState === 'unknown') {
-        // Keep showing the cached addresses; only fail without them.
-        if (cached) {
-          setIsUnreachable(true);
-        } else {
-          setListHmeError(ICLOUD_UNREACHABLE_COPY);
-        }
-        setIsFetching(false);
-        return;
-      }
-
-      const nextClientState = toClientState(client, clientState);
-      if (
-        clientIdentityKey(clientState) !== clientIdentityKey(nextClientState)
-      ) {
-        setClientState(nextClientState);
-      }
-
+      let cached: ListHmeResult | undefined;
       try {
+        if (clientState?.setupUrl === undefined) {
+          setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
+          return;
+        }
+
+        const client = new ICloudClient(
+          clientState.setupUrl,
+          clientState.webservices,
+          clientState
+        );
+        cached = await readCachedHmeList(client);
+        if (!isMounted) return;
+        if (cached) {
+          setFwdToEmails(cached.forwardToEmails);
+          setSelectedFwdToEmail(cached.selectedForwardTo);
+          setIsFetching(false);
+        }
+
+        const authState = await client.getAuthState();
+        if (!isMounted) return;
+
+        if (authState === 'signedOut') {
+          onSessionExpired();
+          return;
+        }
+
+        if (authState === 'unknown') {
+          // Keep showing the cached addresses; only fail without them.
+          if (cached) {
+            setIsUnreachable(true);
+          } else {
+            setListHmeError(ICLOUD_UNREACHABLE_COPY);
+          }
+          return;
+        }
+
+        const nextClientState = toClientState(client, clientState);
+        if (
+          clientIdentityKey(clientState) !== clientIdentityKey(nextClientState)
+        ) {
+          setClientState(nextClientState);
+        }
+
         const result = await refreshHmeListCache(client);
         if (isMounted) {
           setFwdToEmails((prevState) =>
@@ -1143,7 +1256,12 @@ const SelectFwdToForm = () => {
           setSelectedFwdToEmail(result.selectedForwardTo);
         }
       } catch (e) {
-        if (!cached && isMounted) setListHmeError(e.toString());
+        if (!isMounted) return;
+        if (isAuthError(e)) {
+          onSessionExpired();
+        } else if (!cached) {
+          setListHmeError(toUserMessage(e));
+        }
       } finally {
         if (isMounted) setIsFetching(false);
       }
@@ -1153,13 +1271,14 @@ const SelectFwdToForm = () => {
     return () => {
       isMounted = false;
     };
-  }, [clientState, isClientStateLoading, setClientState]);
+  }, [clientState, isClientStateLoading, setClientState, onSessionExpired]);
 
   const onSelectedFwdToSubmit = async (
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
     setIsSubmitting(true);
+    setUpdateFwdToError(undefined);
     if (clientState === undefined) {
       console.error('onSelectedFwdToSubmit: clientState is undefined');
       setUpdateFwdToError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
@@ -1177,7 +1296,11 @@ const SelectFwdToForm = () => {
           selectedForwardTo: selectedFwdToEmail,
         }));
       } catch (e) {
-        setUpdateFwdToError(e.toString());
+        if (isAuthError(e)) {
+          onSessionExpired();
+        } else {
+          setUpdateFwdToError(toUserMessage(e));
+        }
       }
     } else {
       setUpdateFwdToError('No Forward To address has been selected.');
@@ -1308,6 +1431,7 @@ const SettingsSection = (props: {
 const Options = (props: {
   client?: ICloudClient;
   signOutCallback?: () => void;
+  onSessionExpired: () => void;
 }) => {
   return (
     <TitledComponent title="Apple Hide My Email" subtitle="Settings" hideHeader>
@@ -1316,7 +1440,7 @@ const Options = (props: {
           title="Forward-to address"
           description="Choose where new Hide My Email messages are delivered."
         >
-          <SelectFwdToForm />
+          <SelectFwdToForm onSessionExpired={props.onSessionExpired} />
         </SettingsSection>
         <SettingsSection
           title="Autofill"
@@ -1429,6 +1553,15 @@ const Popup = () => {
     }
   }, [setClientState]);
 
+  // Clears the stored session and the cached addresses once iCloud has
+  // rejected the session, which shows the sign-in instructions.
+  const clearRejectedSession = useCallback(() => {
+    checkedIdentityRef.current = undefined;
+    setState(PopupState.SignedOut);
+    setClientState(undefined);
+    performDeauthSideEffects();
+  }, [setClientState, setState]);
+
   // Only a confirmed sign-out leaves the signed-in views. When iCloud cannot
   // be reached, the session and the cached addresses are kept.
   const validateSession = useCallback(
@@ -1442,10 +1575,7 @@ const Popup = () => {
 
         setIsUnreachable(authState === 'unknown');
         if (authState === 'signedOut') {
-          checkedIdentityRef.current = undefined;
-          setState(PopupState.SignedOut);
-          setClientState(undefined);
-          performDeauthSideEffects();
+          clearRejectedSession();
         } else if (authState === 'authenticated') {
           const nextClientState = toClientState(client, storedState);
           const nextIdentityKey = clientIdentityKey(nextClientState);
@@ -1459,8 +1589,18 @@ const Popup = () => {
         if (checkId === latestCheckRef.current) setIsChecking(false);
       }
     },
-    [setClientState, setState]
+    [clearRejectedSession, setClientState]
   );
+
+  // Called by the views when iCloud rejects the session during a request.
+  // It is stable, so that it does not restart the views' requests.
+  const onSessionExpired = useCallback(() => {
+    // Ignore the result of a session check that is still running.
+    latestCheckRef.current += 1;
+    setIsChecking(false);
+    setIsUnreachable(false);
+    clearRejectedSession();
+  }, [clearRejectedSession]);
 
   useEffect(() => {
     if (isClientStateLoading || hasCheckedOnOpenRef.current) return;
@@ -1555,17 +1695,26 @@ const Popup = () => {
     },
   };
 
+  const sessionProps: SessionProps = { isUnreachable, onSessionExpired };
+
   const renderActiveView = () => {
     if (!isAuthenticated) {
       return transitionToNextStateElement(
         PopupState.SignedOut,
         client,
-        signInProps
+        signInProps,
+        sessionProps
       );
     }
 
     if (activeView === 'settings') {
-      return <Options client={optionsClient} signOutCallback={onSignOut} />;
+      return (
+        <Options
+          client={optionsClient}
+          signOutCallback={onSignOut}
+          onSessionExpired={onSessionExpired}
+        />
+      );
     }
 
     return transitionToNextStateElement(
@@ -1573,7 +1722,8 @@ const Popup = () => {
         ? PopupState.Authenticated
         : PopupState.AuthenticatedAndManaging,
       client,
-      signInProps
+      signInProps,
+      sessionProps
     );
   };
 

@@ -4,8 +4,10 @@ import {
   useState,
   SetStateAction,
   useCallback,
+  useRef,
 } from 'react';
 import isEqual from 'lodash.isequal';
+import browser, { Storage } from 'webextension-polyfill';
 import {
   getBrowserStorageValue,
   setBrowserStorageValue,
@@ -18,30 +20,67 @@ export function useBrowserStorageState<K extends keyof Store>(
 ): [Store[K], Dispatch<SetStateAction<Store[K]>>, boolean] {
   const [state, setState] = useState(initialValue);
   const [isLoading, setIsLoading] = useState(true);
+  // The latest value, so that updates are computed outside of state updaters.
+  const stateRef = useRef(initialValue);
+  const initialValueRef = useRef(initialValue);
+  // Set once the value was changed by this hook or in storage, after which the
+  // result of the initial read is outdated.
+  const hasNewerValueRef = useRef(false);
 
   useEffect(() => {
-    async function getBrowserStorageState() {
-      setIsLoading(true);
-      const value = await getBrowserStorageValue(key);
+    let isActive = true;
 
-      value !== undefined &&
-        setState((prevState) =>
-          isEqual(prevState, value) ? prevState : value
-        );
-    }
+    const applyValue = (value: Store[K]) => {
+      if (!isActive || isEqual(stateRef.current, value)) return;
+      stateRef.current = value;
+      setState(value);
+    };
 
-    getBrowserStorageState()
+    // Keeps instances for the same key, and changes made by the background
+    // script, in sync with this one.
+    const onStorageChanged = (
+      changes: Record<string, Storage.StorageChange>,
+      areaName: string
+    ) => {
+      const change = changes[key];
+      if (areaName !== 'local' || change === undefined) return;
+
+      hasNewerValueRef.current = true;
+      applyValue(
+        change.newValue === undefined
+          ? initialValueRef.current
+          : (change.newValue as Store[K])
+      );
+    };
+    browser.storage.onChanged.addListener(onStorageChanged);
+
+    setIsLoading(true);
+    getBrowserStorageValue(key)
+      .then((value) => {
+        if (!hasNewerValueRef.current && value !== undefined) {
+          applyValue(value);
+        }
+      })
       .catch(console.error)
-      .finally(() => setIsLoading(false));
+      .finally(() => {
+        if (isActive) setIsLoading(false);
+      });
+
+    return () => {
+      isActive = false;
+      browser.storage.onChanged.removeListener(onStorageChanged);
+    };
   }, [key]);
 
   const setBrowserStorageState = useCallback(
-    (value: SetStateAction<Store[K]>) =>
-      setState((prevState) => {
-        const newValue = value instanceof Function ? value(prevState) : value;
-        setBrowserStorageValue(key, newValue);
-        return newValue;
-      }),
+    (value: SetStateAction<Store[K]>) => {
+      const newValue =
+        value instanceof Function ? value(stateRef.current) : value;
+      hasNewerValueRef.current = true;
+      stateRef.current = newValue;
+      setState(newValue);
+      setBrowserStorageValue(key, newValue).catch(console.error);
+    },
     [key]
   );
 
