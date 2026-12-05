@@ -34,144 +34,85 @@ export type AutofillFailureReason =
   // does not allow extensions to run.
   | 'unreachable';
 
-// The reply of the content script to an autofill message. The reply to a
-// loading message carries the maximum length of the picked field, if it has
-// one, so that an address that would not fit is never reserved.
+// The reply of the content script to an autofill message.
 export type AutofillResponse =
-  | { ok: true; maxLength?: number }
+  | { ok: true }
   | { ok: false; reason: AutofillFailureReason };
 
-// The document the content script was injected into. Where the browser
-// reports a `documentId`, messages never reach a document that replaced it.
+// The frame the content script was injected into.
 export type ContentScriptTarget = {
   tabId: number;
   frameId: number;
-  documentId?: string;
-};
-
-type SendMessageToTabOptions = {
-  frameId?: number;
 };
 
 const UNREACHABLE: AutofillResponse = { ok: false, reason: 'unreachable' };
-
-const isAutofillResponse = (value: unknown): value is AutofillResponse => {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-
-  const { ok, reason, maxLength } = value as Record<string, unknown>;
-  if (ok === true) {
-    return (
-      maxLength === undefined ||
-      (typeof maxLength === 'number' && Number.isInteger(maxLength))
-    );
-  }
-  return ok === false && typeof reason === 'string';
-};
 
 // The extension's own pages cannot be scripted, not even with activeTab.
 export const isExtensionPageUrl = (url: string | undefined): boolean =>
   url !== undefined && url.startsWith(browser.runtime.getURL(''));
 
-// Injects the content script into the given frame, the top frame by default.
-// Resolves to undefined when the page does not allow the injection.
-const injectContentScript = async (
+// Returns the content script of the given frame, injecting it into web pages.
+// Extension pages are messaged directly instead: the user guide runs the
+// content script itself, and other extension pages do not reply.
+// `documentUrl` is the URL of the frame, if known. Resolves to undefined when
+// the page does not allow the injection.
+export const getContentScript = async (
   tabId: number,
-  frameId?: number
+  frameId: number,
+  documentUrl?: string
 ): Promise<ContentScriptTarget | undefined> => {
+  if (isExtensionPageUrl(documentUrl)) {
+    return { tabId, frameId };
+  }
+
   try {
     const [result] = await browser.scripting.executeScript({
-      target: {
-        tabId,
-        ...(frameId === undefined ? {} : { frameIds: [frameId] }),
-      },
+      target: { tabId, frameIds: [frameId] },
       files: ['contentScript.bundle.js'],
     });
-    if (result === undefined) {
-      return undefined;
-    }
-
-    // Chrome 106+ reports the document; older Chrome and Firefox versions do
-    // not, in which case messages are addressed by frame.
-    const { documentId } = result as { documentId?: unknown };
-    return {
-      tabId,
-      frameId: frameId ?? 0,
-      ...(typeof documentId === 'string' ? { documentId } : {}),
-    };
+    return result === undefined ? undefined : { tabId, frameId };
   } catch (e) {
     console.debug('Failed to inject the content script', e);
     return undefined;
   }
 };
 
-// Returns the content script of the given frame, the top frame by default,
-// injecting it into web pages. Extension pages are messaged directly instead:
-// the user guide runs the content script itself, and other extension pages
-// do not reply. `documentUrl` is the URL of the frame, if known.
-export const getContentScript = async (
-  tabId: number,
-  frameId?: number,
-  documentUrl?: string
-): Promise<ContentScriptTarget | undefined> =>
-  isExtensionPageUrl(documentUrl)
-    ? { tabId, frameId: frameId ?? 0 }
-    : injectContentScript(tabId, frameId);
-
 // Sends a message to an already injected content script without injecting it
 // again, so that a page navigated to in the meantime never receives it.
 export const sendMessageToContentScript = async (
-  target: ContentScriptTarget,
+  { tabId, frameId }: ContentScriptTarget,
   type: MessageType,
   data: AutofillData
 ): Promise<AutofillResponse> => {
   try {
     const response = await browser.tabs.sendMessage(
-      target.tabId,
-      {
-        type,
-        data,
-      },
-      target.documentId === undefined
-        ? { frameId: target.frameId }
-        : { documentId: target.documentId }
+      tabId,
+      { type, data },
+      { frameId }
     );
-    return isAutofillResponse(response) ? response : UNREACHABLE;
+    return (response as AutofillResponse | undefined) ?? UNREACHABLE;
   } catch (e) {
     console.debug('Failed to message the content script', e);
     return UNREACHABLE;
   }
 };
 
-// Sends a message to the content script of the given tab, the active one by
-// default, injecting it first where needed. Never rejects; delivery problems
-// are reported as `{ ok: false, reason: 'unreachable' }`.
+// Sends a message to the content script of the active tab's top frame,
+// injecting it first where needed. Never rejects; delivery problems are
+// reported as `{ ok: false, reason: 'unreachable' }`.
 export const sendMessageToTab = async (
   type: MessageType,
-  data: AutofillData,
-  tab?: browser.Tabs.Tab,
-  options: SendMessageToTabOptions = {}
+  data: AutofillData
 ): Promise<AutofillResponse> => {
-  if (tab === undefined) {
-    [tab] = await browser.tabs
-      .query({
-        active: true,
-        lastFocusedWindow: true,
-      })
-      .catch(() => []);
-  }
-
+  const [tab] = await browser.tabs
+    .query({ active: true, lastFocusedWindow: true })
+    .catch(() => []);
   if (tab?.id === undefined) {
     return UNREACHABLE;
   }
 
-  // The URL of the tab is the URL of its top frame only.
-  const target = await getContentScript(
-    tab.id,
-    options.frameId,
-    options.frameId ? undefined : tab.url
-  );
+  // The URL of the tab is the URL of its top frame.
+  const target = await getContentScript(tab.id, 0, tab.url);
   if (target === undefined) {
     return UNREACHABLE;
   }

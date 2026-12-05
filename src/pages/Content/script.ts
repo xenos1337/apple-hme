@@ -12,11 +12,7 @@ const CONTENT_SCRIPT_VERSION_KEY = '__appleHideMyEmailContentScriptVersion';
 const FILLABLE_INPUT_TYPES = ['email', 'text', 'search'];
 
 const SPINNER_SIZE_PX = 14;
-const SPINNER_INSET_PX = 8;
-const SPINNER_TIMEOUT_MS = 60 * 1000;
-// Each iCloud request may take up to 20 seconds, so an address can arrive
-// after the spinner is gone. Requests are forgotten after this long.
-const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
+const REQUEST_TIMEOUT_MS = 60 * 1000;
 
 type ContentScriptGlobal = typeof globalThis & {
   [CONTENT_SCRIPT_VERSION_KEY]?: string;
@@ -41,170 +37,81 @@ const noTarget = (reason: AutofillFailureReason): AutofillResponse => ({
   reason,
 });
 
-// Elements of same-origin frames belong to the window of their frame, so they
-// are checked and filled through that window's interfaces.
-const windowOf = (element: Element): Window & typeof globalThis =>
-  element.ownerDocument.defaultView ?? window;
-
-// The document of a frame element, or null when it is not a frame or its
-// document is cross-origin and therefore inaccessible.
-const getFrameDocument = (element: Element): Document | null => {
-  const view = windowOf(element);
-  return element instanceof view.HTMLIFrameElement ||
-    element instanceof view.HTMLFrameElement
-    ? element.contentDocument
-    : null;
-};
-
-// The focused element, including one inside open shadow roots and, with
-// `includeFrames`, inside same-origin frames. For a focused cross-origin
-// frame, the frame element itself is returned.
-const getFocusedElement = (includeFrames = false): Element | null => {
+// The focused element, including one inside open shadow roots.
+const getFocusedElement = (): Element | null => {
   let element = document.activeElement;
-  while (element !== null) {
-    const next =
-      element.shadowRoot?.activeElement ??
-      (includeFrames ? getFrameDocument(element)?.activeElement : null);
-    if (!next) {
-      break;
-    }
-    element = next;
+  while (element?.shadowRoot?.activeElement) {
+    element = element.shadowRoot.activeElement;
   }
   return element;
 };
 
-const isInput = (element: Element): element is HTMLInputElement =>
-  element instanceof windowOf(element).HTMLInputElement;
-
-const isEditable = (element: Element): boolean => {
-  const view = windowOf(element);
-  return (
-    element instanceof view.HTMLInputElement ||
-    element instanceof view.HTMLTextAreaElement ||
-    element instanceof view.HTMLSelectElement ||
-    (element instanceof view.HTMLElement && element.isContentEditable)
-  );
-};
+const isEditable = (element: Element): boolean =>
+  element instanceof HTMLInputElement ||
+  element instanceof HTMLTextAreaElement ||
+  element instanceof HTMLSelectElement ||
+  (element instanceof HTMLElement && element.isContentEditable);
 
 const isFillable = (element: HTMLInputElement): boolean =>
   FILLABLE_INPUT_TYPES.includes(element.type) &&
   !element.readOnly &&
   !element.matches(':disabled');
 
-const fitsInto = (element: HTMLInputElement, text: string): boolean =>
-  element.maxLength <= 0 || text.length <= element.maxLength;
-
 // Returns the element if it can take an address, or why it cannot.
 const checkTarget = (
   element: Element | null | undefined
 ): HTMLInputElement | AutofillFailureReason => {
-  if (element && isInput(element) && isFillable(element)) {
+  if (element instanceof HTMLInputElement && isFillable(element)) {
     return element;
   }
   return element && isEditable(element) ? 'unsupported-field' : 'no-target';
 };
 
-const prefersReducedMotion = (): boolean =>
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-// Shows a spinner at the inline end of the target and returns a function that
-// removes it. The spinner lives in a closed shadow root and carries no
-// extension-specific markup.
+// Shows a spinner at the right edge of the target and returns a function that
+// removes it.
 const showSpinner = (target: HTMLInputElement): (() => void) => {
-  const root = document.documentElement;
-  if (!(root instanceof HTMLElement)) {
-    return () => undefined;
-  }
-
-  const targetStyle = getComputedStyle(target);
-  const isRtl = targetStyle.direction === 'rtl';
-
-  const host = document.createElement('div');
-  const hostStyle: [string, string][] = [
-    ['all', 'initial'],
-    ['position', 'fixed'],
-    ['display', 'block'],
-    ['width', `${SPINNER_SIZE_PX}px`],
-    ['height', `${SPINNER_SIZE_PX}px`],
-    ['margin', '0'],
-    ['padding', '0'],
-    ['border', '0'],
-    ['pointer-events', 'none'],
-    ['z-index', '2147483647'],
-  ];
-  hostStyle.forEach(([property, value]) =>
-    host.style.setProperty(property, value, 'important')
-  );
-
-  const spinner = document.createElement('div');
+  const spinner = document.createElement('span');
   spinner.setAttribute('role', 'status');
   spinner.setAttribute('aria-label', 'Loading');
   Object.assign(spinner.style, {
-    width: '100%',
-    height: '100%',
+    position: 'fixed',
+    display: 'block',
+    width: `${SPINNER_SIZE_PX}px`,
+    height: `${SPINNER_SIZE_PX}px`,
     boxSizing: 'border-box',
     border: '2px solid rgba(128, 128, 128, 0.35)',
-    borderTopColor: targetStyle.color,
+    borderTopColor: getComputedStyle(target).color,
     borderRadius: '50%',
+    pointerEvents: 'none',
+    zIndex: '2147483647',
   });
-  host.attachShadow({ mode: 'closed' }).appendChild(spinner);
-  root.appendChild(host);
-
-  const animation = prefersReducedMotion()
-    ? undefined
-    : spinner.animate(
-        [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
-        { duration: 700, iterations: Infinity }
-      );
-
-  let frame: number | undefined;
 
   const updatePosition = () => {
-    frame = undefined;
-    if (!target.isConnected) {
-      remove();
-      return;
-    }
-
     const rect = target.getBoundingClientRect();
-    const left = isRtl
-      ? rect.left + SPINNER_INSET_PX
-      : rect.right - SPINNER_SIZE_PX - SPINNER_INSET_PX;
-    const top = rect.top + (rect.height - SPINNER_SIZE_PX) / 2;
-    host.style.setProperty('left', `${left}px`, 'important');
-    host.style.setProperty('top', `${top}px`, 'important');
+    spinner.style.left = `${rect.right - SPINNER_SIZE_PX - 8}px`;
+    spinner.style.top = `${rect.top + (rect.height - SPINNER_SIZE_PX) / 2}px`;
   };
 
-  const scheduleUpdate = () => {
-    if (frame === undefined) {
-      frame = window.requestAnimationFrame(updatePosition);
-    }
-  };
-
-  const remove = () => {
-    window.removeEventListener('scroll', scheduleUpdate, true);
-    window.removeEventListener('resize', scheduleUpdate);
-    if (frame !== undefined) {
-      window.cancelAnimationFrame(frame);
-      frame = undefined;
-    }
-    window.clearTimeout(timeout);
-    animation?.cancel();
-    host.remove();
-  };
-
-  window.addEventListener('scroll', scheduleUpdate, true);
-  window.addEventListener('resize', scheduleUpdate);
-  const timeout = window.setTimeout(remove, SPINNER_TIMEOUT_MS);
   updatePosition();
+  document.documentElement.appendChild(spinner);
+  spinner.animate(
+    [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+    { duration: 700, iterations: Infinity }
+  );
+  window.addEventListener('scroll', updatePosition, true);
+  window.addEventListener('resize', updatePosition);
 
-  return remove;
+  return () => {
+    window.removeEventListener('scroll', updatePosition, true);
+    window.removeEventListener('resize', updatePosition);
+    spinner.remove();
+  };
 };
 
 const fill = (target: HTMLInputElement, text: string): void => {
   // The native setter keeps frameworks such as React aware of the change.
   const setValue = Object.getOwnPropertyDescriptor(
-    windowOf(target).HTMLInputElement.prototype,
+    HTMLInputElement.prototype,
     'value'
   )?.set;
   if (setValue) {
@@ -259,11 +166,7 @@ const startRequest = (requestId: string): AutofillResponse => {
       REQUEST_TIMEOUT_MS
     ),
   });
-
-  // The length limit lets the background skip addresses that do not fit.
-  return target.maxLength > 0
-    ? { ok: true, maxLength: target.maxLength }
-    : { ok: true };
+  return { ok: true };
 };
 
 const completeRequest = (requestId: string, text: string): AutofillResponse => {
@@ -271,34 +174,20 @@ const completeRequest = (requestId: string, text: string): AutofillResponse => {
   if (!target?.isConnected) {
     return noTarget('target-lost');
   }
-  if (!isFillable(target) || !fitsInto(target, text)) {
+  if (!isFillable(target)) {
     return noTarget('unsupported-field');
-  }
-
-  // Only focus the field when nothing else is focused, so that focus is never
-  // taken away from a field the user has moved on to in the meantime.
-  const focused = getFocusedElement();
-  if (
-    focused === null ||
-    focused === document.body ||
-    focused === document.documentElement
-  ) {
-    target.focus();
   }
 
   fill(target, text);
   return { ok: true };
 };
 
-// The popup can only inject into the top frame, which reaches fields in
-// same-origin frames but not in cross-origin ones.
+// The popup only injects into the top frame, so it fills the field focused
+// there.
 const fillFocusedElement = (text: string): AutofillResponse => {
-  const target = checkTarget(getFocusedElement(true));
+  const target = checkTarget(getFocusedElement());
   if (typeof target === 'string') {
     return noTarget(target);
-  }
-  if (!fitsInto(target, text)) {
-    return noTarget('unsupported-field');
   }
 
   fill(target, text);
@@ -330,17 +219,7 @@ export default async function main(): Promise<void> {
   contentScriptGlobal[CONTENT_SCRIPT_VERSION_KEY] = extensionVersion;
 
   // Remember the element the user right-clicks, ignoring events made up by
-  // the page. A press of any mouse button forgets it, so a right-click that
-  // the page never sees does not reuse an earlier one.
-  window.addEventListener(
-    'mousedown',
-    (event) => {
-      if (event.isTrusted) {
-        contextMenuTarget = undefined;
-      }
-    },
-    true
-  );
+  // the page.
   window.addEventListener(
     'contextmenu',
     (event) => {

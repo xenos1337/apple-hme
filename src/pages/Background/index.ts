@@ -25,12 +25,9 @@ import {
 } from '../../storage';
 import {
   AUTOFILL_ERROR_NOTIFICATION_COPY,
-  AUTOFILL_PENDING_NOTIFICATION_COPY,
   AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY,
   CONTEXT_MENU_ITEM_ID,
   DEFAULT_LABEL_COPY,
-  FIELD_TOO_SHORT_NOTIFICATION_COPY,
-  ICLOUD_ACCESS_CTA_COPY,
   ICLOUD_ACCESS_NOTIFICATION_COPY,
   ICLOUD_UNREACHABLE_COPY,
   NOTIFICATION_MESSAGE_COPY,
@@ -52,21 +49,12 @@ import { hasICloudAccess } from '../../permissions';
 const clientFromState = (clientState: ClientState): ICloudClient =>
   new ICloudClient(clientState.setupUrl, clientState.webservices, clientState);
 
-// Without access to iCloud, its requests fail whether or not the user is
-// signed in, so they say nothing about the session. The session is then
-// reported as 'noAccess' and left as it is.
-type SessionState = AuthState | 'noAccess';
-
 // Validates the stored session or, when there is none, looks for a signed-in
 // account on Apple's default and China setup services.
 const checkSession = async (): Promise<{
-  authState: SessionState;
+  authState: AuthState;
   client?: ICloudClient;
 }> => {
-  if (!(await hasICloudAccess())) {
-    return { authState: 'noAccess' };
-  }
-
   const clientState = await getBrowserStorageValue('clientState');
   let session: { authState: AuthState; client?: ICloudClient };
   if (clientState === undefined) {
@@ -76,9 +64,9 @@ const checkSession = async (): Promise<{
     session = { authState: await client.getAuthState(), client };
   }
 
-  // Access may have been withdrawn while the session was checked.
+  // Without access to iCloud, failed requests say nothing about the session.
   if (session.authState === 'signedOut' && !(await hasICloudAccess())) {
-    return { authState: 'noAccess' };
+    return { authState: 'unknown' };
   }
   return session;
 };
@@ -110,16 +98,6 @@ const isWebUrl = (url: string): boolean => {
   }
 };
 
-// The menu is offered on websites and in the user guide's demo, but not on
-// browser pages or in the extension's popup. Both Chromium and Firefox accept
-// the extension's own scheme in these patterns, and match them against the
-// URL of the frame that was right-clicked.
-const CONTEXT_MENU_DOCUMENT_URL_PATTERNS = [
-  'http://*/*',
-  'https://*/*',
-  `${USER_GUIDE_URL}*`,
-];
-
 // Menu items persist across browser restarts in Chromium and, for Firefox
 // event pages, across browser and extension restarts. The item is therefore
 // only created from runtime.onInstalled; creating it at the top level would
@@ -129,23 +107,6 @@ let contextMenuReady: Promise<void> = Promise.resolve();
 const CONTEXT_MENU_STATES = {
   signedIn: { title: SIGNED_IN_CTA_COPY, enabled: true },
   signedOut: { title: SIGNED_OUT_CTA_COPY, enabled: false },
-  noAccess: { title: ICLOUD_ACCESS_CTA_COPY, enabled: false },
-};
-
-// The menu item that matches the access to iCloud and the stored session.
-const currentContextMenuState = async (): Promise<
-  (typeof CONTEXT_MENU_STATES)[keyof typeof CONTEXT_MENU_STATES]
-> => {
-  const [hasAccess, clientState] = await Promise.all([
-    hasICloudAccess(),
-    getBrowserStorageValue('clientState'),
-  ]);
-  if (!hasAccess) {
-    return CONTEXT_MENU_STATES.noAccess;
-  }
-  return clientState === undefined
-    ? CONTEXT_MENU_STATES.signedOut
-    : CONTEXT_MENU_STATES.signedIn;
 };
 
 const createContextMenu = (): Promise<void> => {
@@ -155,9 +116,9 @@ const createContextMenu = (): Promise<void> => {
       return;
     }
 
-    const [options, menuState] = await Promise.all([
+    const [options, clientState] = await Promise.all([
       getBrowserStorageValue('iCloudHmeOptions'),
-      currentContextMenuState(),
+      getBrowserStorageValue('clientState'),
     ]);
 
     await browser.contextMenus.removeAll();
@@ -165,9 +126,10 @@ const createContextMenu = (): Promise<void> => {
       browser.contextMenus.create(
         {
           id: CONTEXT_MENU_ITEM_ID,
-          ...menuState,
+          ...(clientState === undefined
+            ? CONTEXT_MENU_STATES.signedOut
+            : CONTEXT_MENU_STATES.signedIn),
           contexts: ['editable'],
-          documentUrlPatterns: CONTEXT_MENU_DOCUMENT_URL_PATTERNS,
           visible: normaliseOptions(options).autofill.contextMenu,
         },
         () => {
@@ -195,10 +157,6 @@ const updateContextMenu = async (
   await browser.contextMenus
     .update(CONTEXT_MENU_ITEM_ID, properties)
     .catch(console.debug);
-};
-
-const refreshContextMenu = async (): Promise<void> => {
-  await updateContextMenu(await currentContextMenuState());
 };
 
 // ===== Authentication state =====
@@ -236,21 +194,17 @@ const performAuthSideEffects = async (
 
 // Brings the stored session and the context menu in line with iCloud. When
 // iCloud cannot be reached nothing changes, so a network problem never signs
-// the user out. Without access to iCloud, only the menu item changes.
+// the user out.
 const syncAuthState = async (
   options: { notifyIfNewSession?: boolean } = {}
-): Promise<SessionState> => {
+): Promise<void> => {
   const { authState, client } = await checkSession();
 
   if (authState === 'authenticated' && client !== undefined) {
     await performAuthSideEffects(client, options);
   } else if (authState === 'signedOut') {
     await performDeauthSideEffects();
-  } else if (authState === 'noAccess') {
-    await updateContextMenu(CONTEXT_MENU_STATES.noAccess);
   }
-
-  return authState;
 };
 
 // Called after the user signs in on icloud.com through `setupUrl`. Only a
@@ -261,20 +215,6 @@ const syncSignIn = async (
   const client = new ICloudClient(setupUrl);
   if ((await client.getAuthState()) === 'authenticated') {
     await performAuthSideEffects(client, { notifyIfNewSession: true });
-  }
-};
-
-// Called after the user signs out on icloud.com. The stored session is only
-// dropped once iCloud confirms that it has ended, so the request alone never
-// signs the user out.
-const syncSignOut = async (): Promise<void> => {
-  const clientState = await getBrowserStorageValue('clientState');
-  if (clientState === undefined) {
-    return;
-  }
-
-  if ((await checkSession()).authState === 'signedOut') {
-    await performDeauthSideEffects();
   }
 };
 
@@ -301,23 +241,6 @@ browser.storage.onChanged.addListener((changes, namespace) => {
   updateContextMenu({ visible: isVisible }).catch(console.debug);
 });
 
-// Chrome stops an idle service worker after 30 seconds, even while it waits
-// for iCloud, and Firefox suspends an idle event page. Calling an extension
-// API resets the idle timer in both, so one is called regularly while an
-// address is being created.
-const KEEP_ALIVE_INTERVAL_MS = 20 * 1000;
-
-const keepAlive = (): (() => void) => {
-  const interval = setInterval(() => {
-    browser.runtime.getPlatformInfo().catch(console.debug);
-  }, KEEP_ALIVE_INTERVAL_MS);
-  return () => clearInterval(interval);
-};
-
-// The frames, by tab and frame ID, for which an address is being created, so
-// that clicking the menu item again meanwhile does not reserve another one.
-const pendingAutofills = new Set<string>();
-
 // Addresses are labelled with the website they are for. Other pages, such as
 // the user guide, get a neutral label, so that no extension URL is sent.
 const labelFor = (url: string): string =>
@@ -339,7 +262,7 @@ const autofillNewAddress = async ({
 }: AutofillTarget): Promise<void> => {
   // The content script is injected once, into the document that was
   // right-clicked; the user guide runs it already. Later messages go to that
-  // document only and are tied to the field it picks for this request.
+  // frame only and are tied to the field it picks for this request.
   const target = await getContentScript(tabId, frameId, documentUrl);
   if (target === undefined) {
     notify(AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY);
@@ -375,11 +298,6 @@ const autofillNewAddress = async ({
   try {
     const session = await checkSession();
 
-    if (session.authState === 'noAccess') {
-      await reportFailure(ICLOUD_ACCESS_NOTIFICATION_COPY);
-      return;
-    }
-
     if (session.authState === 'signedOut') {
       await performDeauthSideEffects();
       await reportFailure(SIGNED_OUT_NOTIFICATION_COPY);
@@ -396,13 +314,6 @@ const autofillNewAddress = async ({
 
     const pms = new PremiumMailSettings(client);
     hme = await pms.generateHme();
-
-    // An address that does not fit into the field is not reserved.
-    if (loading.maxLength !== undefined && hme.length > loading.maxLength) {
-      await reportFailure(FIELD_TOO_SHORT_NOTIFICATION_COPY);
-      return;
-    }
-
     reserved = await pms.reserveHme(hme, labelFor(documentUrl));
   } catch (e) {
     console.error('Failed to generate and reserve a Hide My Email address', e);
@@ -458,30 +369,17 @@ const onContextMenuClicked = async (
   }
 
   // Without access to iCloud no address can be created, so the field is left
-  // alone. The menu item may not have been updated yet when access was
-  // withdrawn.
+  // alone.
   if (!(await hasICloudAccess())) {
     notify(ICLOUD_ACCESS_NOTIFICATION_COPY);
-    await refreshContextMenu();
     return;
   }
 
-  const pendingKey = `${tab.id}:${frameId}`;
-  if (pendingAutofills.has(pendingKey)) {
-    notify(AUTOFILL_PENDING_NOTIFICATION_COPY);
-    return;
-  }
-
-  pendingAutofills.add(pendingKey);
-  const stopKeepAlive = keepAlive();
   try {
     await autofillNewAddress({ tabId: tab.id, frameId, documentUrl });
   } catch (e) {
     console.error('Failed to autofill a Hide My Email address', e);
     notify(AUTOFILL_ERROR_NOTIFICATION_COPY);
-  } finally {
-    stopKeepAlive();
-    pendingAutofills.delete(pendingKey);
   }
 };
 
@@ -491,123 +389,22 @@ if (browser.contextMenus) {
 
 // ===== Non-blocking webrequest listeners (used for syncing the authentication state of the user) =====
 
-type AuthRequestDetails = browser.WebRequest.OnResponseStartedDetailsType;
-
-const ICLOUD_WEB_HOSTS = ['icloud.com', 'icloud.com.cn'];
-
-// Opaque origins, such as those of sandboxed frames, are reported as 'null',
-// which is not a valid URL and is therefore rejected.
-const isICloudWebPage = (value: string): boolean => {
-  try {
-    const { protocol, hostname } = new URL(value);
-    return (
-      protocol === 'https:' &&
-      ICLOUD_WEB_HOSTS.some(
-        (host) => hostname === host || hostname.endsWith(`.${host}`)
-      )
-    );
-  } catch {
-    return false;
-  }
-};
-
-// Any website can make the browser request these iCloud URLs, for example
-// through an image in a sandboxed frame, for which Chrome checks host access
-// against the request URL only. Only sign-ins and sign-outs made by the
-// icloud.com web app in a regular browsing context are therefore trusted.
-const isICloudWebAppRequest = async (
-  details: AuthRequestDetails
-): Promise<boolean> => {
-  const { statusCode, method, tabId, cookieStoreId, incognito } = details;
-
-  // Failed requests do not change the session.
-  if (statusCode < 200 || statusCode > 299) {
-    return false;
-  }
-
-  // icloud.com signs in and out with POST requests. Other methods, such as
-  // GET for images or Firefox's OPTIONS preflights, are ignored.
-  if (method !== 'POST') {
-    return false;
-  }
-
-  // Requests outside a tab, such as those of workers or other extensions,
-  // are ignored.
-  if (tabId < 0) {
-    return false;
-  }
-
-  // The request must come from an icloud.com page. Chrome reports its origin
-  // in `initiator` (left out when the extension cannot access it), Firefox
-  // its URL in `originUrl` and `documentUrl`.
-  const sources = [
-    details.initiator,
-    details.originUrl,
-    details.documentUrl,
-  ].filter((source): source is string => typeof source === 'string');
-  if (sources.length === 0 || !sources.every(isICloudWebPage)) {
-    return false;
-  }
-
-  // The extension uses the default cookie store, so Firefox container tabs
-  // have sessions of their own.
-  if (cookieStoreId !== undefined && cookieStoreId !== 'firefox-default') {
-    return false;
-  }
-
-  // So do private windows. Firefox reports this in `incognito`; Chrome does
-  // not, so the tab is looked up there.
-  if (incognito !== undefined) {
-    return !incognito;
-  }
-  try {
-    return !(await browser.tabs.get(tabId)).incognito;
-  } catch {
-    return false;
-  }
-};
-
-// Session checks triggered by icloud.com run one at a time and in order, so a
-// slow sign-out check cannot undo a later sign-in. An event that arrives while
-// a check of the same kind is still waiting shares that check, so a burst of
-// requests costs at most one check beyond the one that is running.
-let authSyncQueue: Promise<void> = Promise.resolve();
-const waitingAuthSyncs = new Map<string, Promise<void>>();
-
-const queueAuthSync = (
-  key: string,
-  sync: () => Promise<void>
-): Promise<void> => {
-  const waiting = waitingAuthSyncs.get(key);
-  if (waiting !== undefined) {
-    return waiting;
-  }
-
-  const run = authSyncQueue
-    .then(() => {
-      // From now on this check may miss newer events, which queue another.
-      waitingAuthSyncs.delete(key);
-      return sync();
-    })
-    .catch(console.debug);
-  waitingAuthSyncs.set(key, run);
-  authSyncQueue = run;
-  return run;
-};
+// These requests only trigger a check with iCloud, so requests that other
+// websites make to these URLs cannot change the stored session. The checks run
+// one at a time, so a slow sign-out check cannot undo a later sign-in.
+let authChain: Promise<void> = Promise.resolve();
 
 // The extension needs to be in sync with the icloud.com authentication state of the browser.
 // For example, when the user is authenticated we need to render the context menu item
 // as enabled.
 browser.webRequest.onResponseStarted.addListener(
-  async (details: AuthRequestDetails) => {
-    if (!(await isICloudWebAppRequest(details))) {
+  ({ url, statusCode }) => {
+    if (statusCode < 200 || statusCode > 299) {
       return;
     }
 
-    const setupUrl = details.url.split(
-      '/accountLogin'
-    )[0] as ICloudClient['setupUrl'];
-    await queueAuthSync(`signIn:${setupUrl}`, () => syncSignIn(setupUrl));
+    const setupUrl = url.split('/accountLogin')[0] as ICloudClient['setupUrl'];
+    authChain = authChain.then(() => syncSignIn(setupUrl)).catch(console.debug);
   },
   {
     urls: [
@@ -619,14 +416,15 @@ browser.webRequest.onResponseStarted.addListener(
 );
 
 // When the user signs out of their account through icloud.com, we should
-// perform various side effects (e.g. disabling the context menu item)
+// perform various side effects (e.g. disabling the context menu item). The
+// stored session is only dropped once iCloud confirms that it has ended.
 browser.webRequest.onResponseStarted.addListener(
-  async (details: AuthRequestDetails) => {
-    if (!(await isICloudWebAppRequest(details))) {
+  ({ statusCode }) => {
+    if (statusCode < 200 || statusCode > 299) {
       return;
     }
 
-    await queueAuthSync('signOut', syncSignOut);
+    authChain = authChain.then(() => syncAuthState()).catch(console.debug);
   },
   {
     urls: [`${DEFAULT_SETUP_URL}/logout*`, `${CN_SETUP_URL}/logout*`],
@@ -645,89 +443,30 @@ ensureHeaderRules().catch(console.debug);
 // authenticated, they should not need to log out and log back in in order to
 // get the extension working. Browser and shared-module updates only need the
 // menu item; the session is checked by runtime.onStartup.
-browser.runtime.onInstalled.addListener(
-  async (details: browser.Runtime.OnInstalledDetailsType) => {
-    await createContextMenu();
-
-    if (details.reason === 'install' || details.reason === 'update') {
-      await syncAuthState({
-        notifyIfNewSession: details.reason === 'install',
-      }).catch(console.debug);
-    }
+browser.runtime.onInstalled.addListener(async ({ reason }) => {
+  // Present the user with a getting-started guide.
+  if (reason === 'install') {
+    browser.tabs.create({ url: USER_GUIDE_URL }).catch(console.debug);
   }
-);
+
+  // Older versions added header rules as dynamic rules, which persist across
+  // updates and applied to requests from any website.
+  if (reason === 'update') {
+    removeDynamicRules().catch(console.debug);
+  }
+
+  await createContextMenu();
+
+  if (reason === 'install' || reason === 'update') {
+    await syncAuthState({
+      notifyIfNewSession: reason === 'install',
+    }).catch(console.debug);
+  }
+});
 
 // Re-check the session when the browser starts, so that sign-ins and
 // sign-outs that happened while it was closed, or a session that could not be
 // confirmed earlier because iCloud was unreachable, are picked up.
 browser.runtime.onStartup.addListener(() => {
   syncAuthState().catch(console.debug);
-});
-
-// Once the user allows access to iCloud, for example from the popup, the
-// header rules, the menu item and the session are brought up to date. When
-// access is withdrawn, only the menu item changes: the stored session and
-// addresses are kept for when access is allowed again.
-browser.permissions.onAdded.addListener(() => {
-  queueAuthSync('accessChange', async () => {
-    if (!(await hasICloudAccess())) {
-      return;
-    }
-    await ensureHeaderRules().catch(console.debug);
-    await refreshContextMenu();
-    await syncAuthState({ notifyIfNewSession: true });
-  });
-});
-
-browser.permissions.onRemoved.addListener(() => {
-  refreshContextMenu().catch(console.debug);
-});
-
-// Present the user with a getting-started guide.
-browser.runtime.onInstalled.addListener(
-  async (details: browser.Runtime.OnInstalledDetailsType) => {
-    const userguideUrl = browser.runtime.getURL('userguide.html');
-
-    if (details.reason === 'install') {
-      browser.tabs.create({ url: userguideUrl }).catch(console.debug);
-    }
-  }
-);
-
-// Older versions stored per-address XPaths under `hme_xpath_*` keys and the
-// last right-clicked field under `hme_target_*` keys. They are no longer used,
-// so remove them once after an update.
-const STALE_KEY_PREFIXES = ['hme_xpath_', 'hme_target_'];
-
-const removeStaleKeys = async () => {
-  const store = await browser.storage.local.get(null);
-  const staleKeys = Object.keys(store).filter((key) =>
-    STALE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))
-  );
-  if (staleKeys.length > 0) {
-    await browser.storage.local.remove(staleKeys);
-  }
-};
-
-browser.runtime.onInstalled.addListener(
-  (details: browser.Runtime.OnInstalledDetailsType) => {
-    if (details.reason === 'update') {
-      removeStaleKeys().catch(console.debug);
-    }
-  }
-);
-
-// Older versions added header rules as dynamic rules, which persist across
-// updates and applied to requests from any website. They are removed after
-// an update and, in case that failed, whenever the browser starts.
-browser.runtime.onInstalled.addListener(
-  (details: browser.Runtime.OnInstalledDetailsType) => {
-    if (details.reason === 'update') {
-      removeDynamicRules().catch(console.debug);
-    }
-  }
-);
-
-browser.runtime.onStartup.addListener(() => {
-  removeDynamicRules().catch(console.debug);
 });
