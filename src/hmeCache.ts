@@ -31,27 +31,9 @@ const queueCacheTask = <T>(task: () => Promise<T>): Promise<T> => {
   return result;
 };
 
-// The changes made to addresses in this page, in order. A list requested
-// before a change may not include it, so the change is applied to that list
-// again; a change must therefore give the same result when applied twice.
-// The pages that make changes are short-lived, so the log is not trimmed.
-const localChanges: { clientKey: string; update: HmeListUpdate }[] = [];
-
-/** Marks the current position in the local changes. */
-export const markLocalChanges = (): number => localChanges.length;
-
-/** Applies the local changes made after `mark` to a loaded list. */
-export const withLocalChangesSince = (
-  mark: number,
-  client: ICloudClient,
-  result: ListHmeResult
-): ListHmeResult => {
-  const key = clientKey(client);
-  return localChanges
-    .slice(mark)
-    .filter((change) => change.clientKey === key)
-    .reduce((current, change) => change.update(current), result);
-};
+// Counts the address changes made in this page. A list that loaded while it
+// changed may miss a change, so it is dropped.
+let changeCount = 0;
 
 // Only the stored session may write the cache, so that a request finishing
 // after a sign-out cannot restore the addresses the sign-out removed.
@@ -96,30 +78,31 @@ export const getCachedHmeList = (
 ): Promise<ListHmeResult | undefined> =>
   queueCacheTask(async () => (await readCache(client))?.result);
 
+/** Resolves to undefined when an address changed while the list loaded. */
 export const refreshHmeListCache = async (
   client: ICloudClient
-): Promise<ListHmeResult> => {
-  const mark = markLocalChanges();
-  const loaded = await new PremiumMailSettings(client).listHme();
+): Promise<ListHmeResult | undefined> => {
+  const start = changeCount;
+  const result = await new PremiumMailSettings(client).listHme();
+  if (changeCount !== start) return undefined;
 
-  return queueCacheTask(async () => {
-    const result = withLocalChangesSince(mark, client, loaded);
-    // The loaded list is still returned when it cannot be saved.
-    await writeCache(client, {
+  // The loaded list is still returned when it cannot be saved.
+  await queueCacheTask(() =>
+    writeCache(client, {
       clientKey: clientKey(client),
       result,
       cachedAt: Date.now(),
-    }).catch(console.debug);
-    return result;
-  });
+    })
+  ).catch(console.debug);
+  return result;
 };
 
 export const updateCachedHmeList = (
   client: ICloudClient,
   update: HmeListUpdate
 ): Promise<void> => {
-  // Recorded at once, so that it applies to every list still loading.
-  localChanges.push({ clientKey: clientKey(client), update });
+  // Counted at once, so that every list still loading is dropped.
+  changeCount += 1;
 
   return queueCacheTask(async () => {
     const cache = await readCache(client);

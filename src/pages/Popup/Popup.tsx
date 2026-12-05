@@ -31,6 +31,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
   buttonClassName,
   ErrorMessage,
@@ -46,7 +47,6 @@ import {
 } from '../../commonComponents';
 import { toUserMessage } from '../../errorMessages';
 import ICloudClient, {
-  AuthState,
   DEFAULT_HME_NOTE,
   detectAuthenticatedClient,
   HmeEmail,
@@ -62,15 +62,14 @@ import {
 import {
   ClientState,
   DEFAULT_STORE,
+  getBrowserStorageValue,
   normaliseOptions,
-  setBrowserStorageValue,
   Store,
   toClientState,
 } from '../../storage';
 import './Popup.css';
 
 import Fuse from 'fuse.js';
-import isEqual from 'lodash.isequal';
 import browser from 'webextension-polyfill';
 import { isFirefox } from '../../browserUtils';
 import { useBrowserStorageState } from '../../hooks';
@@ -86,13 +85,11 @@ import {
   addCachedEmail,
   clearHmeListCache,
   getCachedHmeList,
-  markLocalChanges,
   refreshHmeListCache,
   removeCachedEmail,
   setCachedForwardTo,
   updateCachedHmeList,
   updateCachedEmail,
-  withLocalChangesSince,
 } from '../../hmeCache';
 
 type SignInInstructionsProps = {
@@ -189,19 +186,6 @@ const SignInInstructions = (props: SignInInstructionsProps) => {
   );
 };
 
-const useIsMountedRef = () => {
-  const isMountedRef = useRef(false);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
-
-  return isMountedRef;
-};
-
 const ACCESS_DENIED_COPY =
   "Access wasn't allowed. The extension can't reach iCloud without it.";
 const ACCESS_REQUEST_FAILED_COPY = "Couldn't ask for access. Please try again.";
@@ -212,7 +196,6 @@ const AccessInstructions = (props: { onGranted: () => void }) => {
   const { onGranted } = props;
   const [isRequesting, setIsRequesting] = useState(false);
   const [error, setError] = useState<string>();
-  const isMountedRef = useIsMountedRef();
 
   const onAllowClick = () => {
     // Browsers only prompt during the click, so this call must come first.
@@ -221,21 +204,12 @@ const AccessInstructions = (props: { onGranted: () => void }) => {
     setIsRequesting(true);
     setError(undefined);
     request
-      .then((granted) => {
-        if (!isMountedRef.current) return;
-        if (granted) {
-          onGranted();
-        } else {
-          setError(ACCESS_DENIED_COPY);
-        }
-      })
+      .then((granted) => (granted ? onGranted() : setError(ACCESS_DENIED_COPY)))
       .catch((e) => {
         console.debug('Could not request access to iCloud', e);
-        if (isMountedRef.current) setError(ACCESS_REQUEST_FAILED_COPY);
+        setError(ACCESS_REQUEST_FAILED_COPY);
       })
-      .finally(() => {
-        if (isMountedRef.current) setIsRequesting(false);
-      });
+      .finally(() => setIsRequesting(false));
   };
 
   return (
@@ -296,12 +270,8 @@ const StatusMessage = (props: {
   );
 };
 
-type AddressActionFeedback =
-  | { kind: 'copied' }
-  | { kind: 'filled' }
-  | { kind: 'error'; message: string };
+type Status = { message: string; isError?: boolean };
 
-const COPY_FAILED_COPY = "Couldn't copy the address.";
 const AUTOFILL_FAILED_COPY = "Couldn't fill the field.";
 
 const autofillFailureMessage = (reason: AutofillFailureReason): string => {
@@ -317,54 +287,28 @@ const autofillFailureMessage = (reason: AutofillFailureReason): string => {
   }
 };
 
-const addressActionFeedbackMessage = (
-  feedback: AddressActionFeedback | undefined
-): string | undefined => {
-  switch (feedback?.kind) {
-    case 'copied':
-      return 'Copied';
-    case 'filled':
-      return 'Filled';
-    case 'error':
-      return feedback.message;
-    default:
-      return undefined;
-  }
-};
-
 // Copies or autofills an address and reports the outcome. Successes are shown
 // briefly; errors stay until the next action.
 const useAddressActions = (address: string) => {
-  const [feedback, setFeedback] = useState<AddressActionFeedback>();
+  const [status, setStatus] = useState<Status>();
   const [isAutofilling, setIsAutofilling] = useState(false);
-  const isMountedRef = useIsMountedRef();
-  const feedbackTimeoutRef = useRef<number>();
 
-  // Feedback belongs to the address it was shown for.
   useEffect(() => {
-    setFeedback(undefined);
-    return () => window.clearTimeout(feedbackTimeoutRef.current);
-  }, [address]);
-
-  const showFeedback = (next: AddressActionFeedback) => {
-    if (!isMountedRef.current) return;
-    window.clearTimeout(feedbackTimeoutRef.current);
-    setFeedback(next);
-    if (next.kind !== 'error') {
-      feedbackTimeoutRef.current = window.setTimeout(
-        () => setFeedback(undefined),
-        FEEDBACK_DURATION_MS
-      );
-    }
-  };
+    if (!status || status.isError) return;
+    const timeout = window.setTimeout(
+      () => setStatus(undefined),
+      FEEDBACK_DURATION_MS
+    );
+    return () => window.clearTimeout(timeout);
+  }, [status]);
 
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(address);
-      showFeedback({ kind: 'copied' });
+      setStatus({ message: 'Copied' });
     } catch (e) {
       console.debug('Could not copy the address', e);
-      showFeedback({ kind: 'error', message: COPY_FAILED_COPY });
+      setStatus({ message: "Couldn't copy the address.", isError: true });
     }
   };
 
@@ -375,92 +319,45 @@ const useAddressActions = (address: string) => {
       const response = await sendMessageToTab(MessageType.Autofill, {
         data: address,
       });
-      showFeedback(
+      setStatus(
         response.ok
-          ? { kind: 'filled' }
-          : { kind: 'error', message: autofillFailureMessage(response.reason) }
+          ? { message: 'Filled' }
+          : { message: autofillFailureMessage(response.reason), isError: true }
       );
     } catch (e) {
       console.debug('Could not autofill the address', e);
-      showFeedback({ kind: 'error', message: AUTOFILL_FAILED_COPY });
+      setStatus({ message: AUTOFILL_FAILED_COPY, isError: true });
     } finally {
-      if (isMountedRef.current) setIsAutofilling(false);
+      setIsAutofilling(false);
     }
   };
 
-  return { feedback, isAutofilling, copy, autofill };
+  return { status, isAutofilling, copy, autofill };
 };
 
 // Asks for confirmation in place of the trigger before a destructive action.
-// Cancel, Escape or moving the focus out of the prompt cancels it.
 const ConfirmAction = (props: {
   prompt: string;
   confirmLabel: string;
-  confirmClassName: string;
-  cancelClassName: string;
-  className?: string;
   onConfirm: () => void;
   children: (requestConfirmation: () => void) => ReactNode;
 }) => {
-  const [isConfirming, setIsConfirming] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  const focusTargetRef = useRef<'cancel' | 'trigger'>();
   const promptId = useId();
 
-  useEffect(() => {
-    const focusTarget = focusTargetRef.current;
-    focusTargetRef.current = undefined;
-    if (focusTarget === 'cancel') {
-      cancelRef.current?.focus();
-    } else if (focusTarget === 'trigger') {
-      containerRef.current?.querySelector('button')?.focus();
-    }
-  }, [isConfirming]);
-
-  const requestConfirmation = () => {
-    focusTargetRef.current = 'cancel';
-    setIsConfirming(true);
+  // Focuses the last button shown: Cancel in the prompt, otherwise the
+  // trigger, which shows the progress of the action.
+  const setConfirmingAndFocus = (value: boolean) => {
+    flushSync(() => setConfirming(value));
+    const buttons = containerRef.current?.querySelectorAll('button');
+    buttons?.[buttons.length - 1]?.focus();
   };
-
-  const cancel = () => {
-    focusTargetRef.current = 'trigger';
-    setIsConfirming(false);
-  };
-
-  // The trigger shows the progress of the action, so it takes the focus back.
-  const confirm = () => {
-    focusTargetRef.current = 'trigger';
-    setIsConfirming(false);
-    props.onConfirm();
-  };
-
-  const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      cancel();
-    }
-  };
-
-  // Keeps the focus inside the prompt when a button is clicked, as browsers
-  // that do not focus clicked buttons would otherwise cancel it on blur.
-  const keepFocus = (e: React.MouseEvent<HTMLButtonElement>) =>
-    e.preventDefault();
 
   return (
-    <div ref={containerRef} className={props.className}>
-      {isConfirming ? (
-        <div
-          role="group"
-          aria-labelledby={promptId}
-          className="space-y-2"
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-              setIsConfirming(false);
-            }
-          }}
-        >
+    <div ref={containerRef}>
+      {confirming ? (
+        <div role="group" aria-labelledby={promptId} className="space-y-2">
           <p
             id={promptId}
             className="mb-0 px-1 text-sm font-semibold text-text-light dark:text-text-dark"
@@ -470,34 +367,32 @@ const ConfirmAction = (props: {
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              className={props.confirmClassName}
-              onClick={confirm}
-              onKeyDown={onKeyDown}
-              onMouseDown={keepFocus}
+              className={buttonClassName({ variant: 'danger' })}
+              onClick={() => {
+                setConfirmingAndFocus(false);
+                props.onConfirm();
+              }}
             >
               {props.confirmLabel}
             </button>
             <button
-              ref={cancelRef}
               type="button"
-              className={props.cancelClassName}
-              onClick={cancel}
-              onKeyDown={onKeyDown}
-              onMouseDown={keepFocus}
+              className={buttonClassName({ variant: 'neutral' })}
+              onClick={() => setConfirmingAndFocus(false)}
             >
               Cancel
             </button>
           </div>
         </div>
       ) : (
-        props.children(requestConfirmation)
+        props.children(() => setConfirmingAndFocus(true))
       )}
     </div>
   );
 };
 
 const ReservationResult = (props: { hme: HmeEmail }) => {
-  const { feedback, isAutofilling, copy, autofill } = useAddressActions(
+  const { status, isAutofilling, copy, autofill } = useAddressActions(
     props.hme.hme
   );
   const cardRef = useRef<HTMLDivElement>(null);
@@ -560,10 +455,7 @@ const ReservationResult = (props: { hme: HmeEmail }) => {
           Autofill
         </button>
       </div>
-      <StatusMessage
-        message={addressActionFeedbackMessage(feedback)}
-        isError={feedback?.kind === 'error'}
-      />
+      <StatusMessage message={status?.message} isError={status?.isError} />
     </div>
   );
 };
@@ -630,30 +522,18 @@ const SignOutButton = (props: {
   client: ICloudClient;
 }) => {
   const [isSigningOut, setIsSigningOut] = useState(false);
-  const isSigningOutRef = useRef(false);
-  const isMountedRef = useIsMountedRef();
 
+  // The callback leaves the signed-in views, so the button is not reset.
   const signOut = async () => {
-    if (isSigningOutRef.current) return;
-    isSigningOutRef.current = true;
     setIsSigningOut(true);
-    try {
-      await props.client.signOut();
-      setBrowserStorageValue('clientState', undefined);
-      performDeauthSideEffects();
-      props.callback();
-    } finally {
-      isSigningOutRef.current = false;
-      if (isMountedRef.current) setIsSigningOut(false);
-    }
+    await props.client.signOut();
+    props.callback();
   };
 
   return (
     <ConfirmAction
       prompt="Sign out of iCloud in this browser?"
       confirmLabel="Sign out"
-      confirmClassName={buttonClassName({ variant: 'danger' })}
-      cancelClassName={buttonClassName({ variant: 'neutral' })}
       onConfirm={signOut}
     >
       {(requestConfirmation) => (
@@ -693,7 +573,6 @@ const HmeGenerator = (props: {
   const [note, setNote] = useState(DEFAULT_HME_NOTE);
   const [label, setLabel] = useState('');
 
-  const isMountedRef = useIsMountedRef();
   const latestGenerateRequestRef = useRef(0);
 
   const generateHmeEmail = useCallback(
@@ -702,7 +581,7 @@ const HmeGenerator = (props: {
       // response cannot replace the address the user is about to reserve.
       const requestId = ++latestGenerateRequestRef.current;
       const isLatestRequest = () =>
-        isMountedRef.current && requestId === latestGenerateRequestRef.current;
+        requestId === latestGenerateRequestRef.current;
 
       setHmeError(undefined);
       setIsEmailRefreshSubmitting(true);
@@ -721,7 +600,7 @@ const HmeGenerator = (props: {
         if (isLatestRequest()) setIsEmailRefreshSubmitting(false);
       }
     },
-    [isMountedRef, onSessionExpired]
+    [onSessionExpired]
   );
 
   useEffect(() => {
@@ -781,19 +660,17 @@ const HmeGenerator = (props: {
       updateCachedHmeList(props.client, addCachedEmail(reserved)).catch(
         console.debug
       );
-      if (!isMountedRef.current) return;
       setReservedHme(reserved);
       setLabel(tabHost);
       setNote(DEFAULT_HME_NOTE);
     } catch (e) {
-      if (!isMountedRef.current) return;
       if (isAuthError(e)) {
         onSessionExpired();
       } else {
         setReserveError(toUserMessage(e));
       }
     } finally {
-      if (isMountedRef.current) setIsUseSubmitting(false);
+      setIsUseSubmitting(false);
     }
   };
 
@@ -1028,8 +905,6 @@ const HmeDetails = (props: {
           <ConfirmAction
             prompt="Delete permanently?"
             confirmLabel="Confirm"
-            confirmClassName={buttonClassName({ variant: 'danger' })}
-            cancelClassName={buttonClassName({ variant: 'neutral' })}
             onConfirm={onDeletionClick}
           >
             {(requestConfirmation) => (
@@ -1068,10 +943,10 @@ const HmeListItem = (props: {
   deletionCallback: () => void;
   onSessionExpired: () => void;
 }) => {
-  const { feedback, isAutofilling, copy, autofill } = useAddressActions(
+  const { status, isAutofilling, copy, autofill } = useAddressActions(
     props.hme.hme
   );
-  const isCopied = feedback?.kind === 'copied';
+  const isCopied = status?.message === 'Copied';
   // Kept here rather than in the details, so that closing and reopening them
   // while a request runs does not enable the actions again.
   const [pendingAction, setPendingAction] = useState<HmeAction>();
@@ -1162,8 +1037,8 @@ const HmeListItem = (props: {
         </div>
       </div>
       <StatusMessage
-        message={addressActionFeedbackMessage(feedback)}
-        isError={feedback?.kind === 'error'}
+        message={status?.message}
+        isError={status?.isError}
         className="px-3 pb-2"
       />
       {props.isExpanded && (
@@ -1214,9 +1089,7 @@ const REFRESH_FAILED_COPY = "Couldn't refresh — showing saved addresses";
 
 const HmeManager = (props: {
   client: ICloudClient;
-  isUnreachable: boolean;
   onSessionExpired: () => void;
-  onCreateAddress: () => void;
 }) => {
   const { onSessionExpired } = props;
   const [fetchedHmeEmails, setFetchedHmeEmails] = useState<HmeEmail[]>();
@@ -1246,24 +1119,19 @@ const HmeManager = (props: {
     let isMounted = true;
     const fetchHmeList = async () => {
       setIsFetching(true);
-      // Changes made while the lists below load may be missing from them, so
-      // they are applied again before a list is shown.
-      const mark = markLocalChanges();
-      const showList = (result: ListHmeResult) =>
-        setFetchedHmeEmails(
-          sortByNewest(
-            withLocalChangesSince(mark, props.client, result).hmeEmails
-          )
-        );
       try {
         const cached = await readCachedHmeList(props.client);
         if (!isMounted) return;
-        if (cached) showList(cached);
+        if (cached) setFetchedHmeEmails(sortByNewest(cached.hmeEmails));
 
         const result = await refreshHmeListCache(props.client);
-        if (isMounted) {
-          showList(result);
-          setHmeEmailsError(undefined);
+        if (!isMounted) return;
+        setHmeEmailsError(undefined);
+        if (result) {
+          setFetchedHmeEmails(sortByNewest(result.hmeEmails));
+        } else {
+          // An address changed while the list loaded, so load it again.
+          setFetchCount((count) => count + 1);
         }
       } catch (e) {
         if (!isMounted) return;
@@ -1285,21 +1153,19 @@ const HmeManager = (props: {
 
   const onRetryClick = () => setFetchCount((count) => count + 1);
 
-  // While iCloud is unreachable, the popup shows its own notice and Retry.
-  const refreshNotice = hmeEmailsError !== undefined &&
-    !props.isUnreachable && (
-      <ErrorMessage>
-        <div className="flex items-center justify-between gap-2">
-          <span>{REFRESH_FAILED_COPY}</span>
-          <FooterButton
-            label="Retry"
-            icon={faRefresh}
-            busy={isFetching}
-            onClick={onRetryClick}
-          />
-        </div>
-      </ErrorMessage>
-    );
+  const refreshNotice = hmeEmailsError !== undefined && (
+    <ErrorMessage>
+      <div className="flex items-center justify-between gap-2">
+        <span>{REFRESH_FAILED_COPY}</span>
+        <FooterButton
+          label="Retry"
+          icon={faRefresh}
+          busy={isFetching}
+          onClick={onRetryClick}
+        />
+      </div>
+    </ErrorMessage>
+  );
 
   // Addresses are matched by ID, as the list may have been refreshed since
   // the request started.
@@ -1400,16 +1266,8 @@ const HmeManager = (props: {
   };
 
   const emptyState = (
-    <div className="space-y-3 rounded-xl border border-line-light bg-surface-light p-6 text-center text-sm text-muted-light dark:border-line-dark dark:bg-surface-dark dark:text-muted-dark">
-      <p>No addresses yet</p>
-      <button
-        type="button"
-        className={buttonClassName({ size: 'compact', fullWidth: false })}
-        onClick={props.onCreateAddress}
-      >
-        <FontAwesomeIcon icon={faPlus} />
-        Create an address
-      </button>
+    <div className="rounded-xl border border-line-light bg-surface-light p-6 text-center text-sm text-muted-light dark:border-line-dark dark:bg-surface-dark dark:text-muted-dark">
+      No addresses yet
     </div>
   );
 
@@ -1426,16 +1284,14 @@ const HmeManager = (props: {
       return (
         <div className="space-y-3 p-3">
           <ErrorMessage>{hmeEmailsError}</ErrorMessage>
-          {!props.isUnreachable && (
-            <LoadingButton
-              type="button"
-              loading={isFetching}
-              onClick={onRetryClick}
-            >
-              <FontAwesomeIcon icon={faRefresh} />
-              Retry
-            </LoadingButton>
-          )}
+          <LoadingButton
+            type="button"
+            loading={isFetching}
+            onClick={onRetryClick}
+          >
+            <FontAwesomeIcon icon={faRefresh} />
+            Retry
+          </LoadingButton>
         </div>
       );
     }
@@ -1517,17 +1373,11 @@ const requireClient = (client: ICloudClient | undefined): ICloudClient => {
   return client;
 };
 
-type SessionProps = {
-  isUnreachable: boolean;
-  onSessionExpired: () => void;
-};
-
 const transitionToNextStateElement = (
   state: PopupState,
   client: ICloudClient | undefined,
   signInProps: SignInInstructionsProps,
-  sessionProps: SessionProps,
-  onCreateAddress: () => void
+  onSessionExpired: () => void
 ): ReactElement => {
   switch (state) {
     case PopupState.SignedOut: {
@@ -1537,7 +1387,7 @@ const transitionToNextStateElement = (
       return (
         <HmeGenerator
           client={requireClient(client)}
-          onSessionExpired={sessionProps.onSessionExpired}
+          onSessionExpired={onSessionExpired}
         />
       );
     }
@@ -1545,8 +1395,7 @@ const transitionToNextStateElement = (
       return (
         <HmeManager
           client={requireClient(client)}
-          {...sessionProps}
-          onCreateAddress={onCreateAddress}
+          onSessionExpired={onSessionExpired}
         />
       );
     }
@@ -1576,11 +1425,11 @@ const Disclaimer = () => {
   );
 };
 
-const SELECT_FWD_TO_SIGNED_OUT_CTA_COPY =
-  'To select a new forward-to address, you first need to sign in by following the instructions in the extension popup.';
-
-const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
-  const { onSessionExpired } = props;
+const SelectFwdToForm = (props: {
+  client: ICloudClient;
+  onSessionExpired: () => void;
+}) => {
+  const { client, onSessionExpired } = props;
   // The address saved on iCloud, and the one the user picked but has not
   // saved yet. Loaded lists only update the saved address, so that they do
   // not undo the user's pick.
@@ -1592,24 +1441,15 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
   const [isSaved, setIsSaved] = useState(false);
   const [listHmeError, setListHmeError] = useState<string>();
   const [updateFwdToError, setUpdateFwdToError] = useState<string>();
-  const [isUnreachable, setIsUnreachable] = useState(false);
-  const [clientState, setClientState, isClientStateLoading] =
-    useBrowserStorageState('clientState', undefined);
-  const isMountedRef = useIsMountedRef();
-  const savedTimeoutRef = useRef<number>();
 
-  useEffect(() => () => window.clearTimeout(savedTimeoutRef.current), []);
-
-  const showSaved = (isShown: boolean) => {
-    window.clearTimeout(savedTimeoutRef.current);
-    setIsSaved(isShown);
-    if (isShown) {
-      savedTimeoutRef.current = window.setTimeout(
-        () => setIsSaved(false),
-        FEEDBACK_DURATION_MS
-      );
-    }
-  };
+  useEffect(() => {
+    if (!isSaved) return;
+    const timeout = window.setTimeout(
+      () => setIsSaved(false),
+      FEEDBACK_DURATION_MS
+    );
+    return () => window.clearTimeout(timeout);
+  }, [isSaved]);
 
   // A pick that is no longer offered falls back to the saved address.
   const selectedFwdToEmail =
@@ -1621,78 +1461,26 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
 
   useEffect(() => {
     let isMounted = true;
+    const showList = (result: ListHmeResult) => {
+      setFwdToEmails(result.forwardToEmails);
+      setSavedFwdToEmail(result.selectedForwardTo);
+    };
     const fetchHmeList = async () => {
       setListHmeError(undefined);
-      setIsUnreachable(false);
       setIsFetching(true);
-
-      // A Forward To address saved while the lists below load is applied to
-      // them again.
-      const mark = markLocalChanges();
-      let cached: ListHmeResult | undefined;
       try {
-        if (clientState?.setupUrl === undefined) {
-          setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-          return;
-        }
-
-        const client = new ICloudClient(
-          clientState.setupUrl,
-          clientState.webservices,
-          clientState
-        );
-        const stored = await readCachedHmeList(client);
+        const cached = await readCachedHmeList(client);
         if (!isMounted) return;
-        if (stored) {
-          cached = withLocalChangesSince(mark, client, stored);
-          setFwdToEmails(cached.forwardToEmails);
-          setSavedFwdToEmail(cached.selectedForwardTo);
-          setIsFetching(false);
-        }
+        if (cached) showList(cached);
 
-        const authState = await client.getAuthState();
-        if (!isMounted) return;
-
-        if (authState === 'signedOut') {
-          onSessionExpired();
-          return;
-        }
-
-        if (authState === 'unknown') {
-          // Keep showing the cached addresses; only fail without them.
-          if (cached) {
-            setIsUnreachable(true);
-          } else {
-            setListHmeError(ICLOUD_UNREACHABLE_COPY);
-          }
-          return;
-        }
-
-        const nextClientState = toClientState(client, clientState);
-        if (
-          clientIdentityKey(clientState) !== clientIdentityKey(nextClientState)
-        ) {
-          setClientState(nextClientState);
-        }
-
-        const result = withLocalChangesSince(
-          mark,
-          client,
-          await refreshHmeListCache(client)
-        );
-        if (isMounted) {
-          setFwdToEmails((prevState) =>
-            isEqual(prevState, result.forwardToEmails)
-              ? prevState
-              : result.forwardToEmails
-          );
-          setSavedFwdToEmail(result.selectedForwardTo);
-        }
+        // Dropped when the address was saved while the list loaded.
+        const result = await refreshHmeListCache(client);
+        if (isMounted && result) showList(result);
       } catch (e) {
         if (!isMounted) return;
         if (isAuthError(e)) {
           onSessionExpired();
-        } else if (!cached) {
+        } else {
           setListHmeError(toUserMessage(e));
         }
       } finally {
@@ -1700,62 +1488,42 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
       }
     };
 
-    !isClientStateLoading && fetchHmeList().catch(console.error);
+    fetchHmeList().catch(console.error);
     return () => {
       isMounted = false;
     };
-  }, [clientState, isClientStateLoading, setClientState, onSessionExpired]);
+  }, [client, onSessionExpired]);
 
   const onSelectedFwdToSubmit = async (
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
-    if (isSubmitting) return;
-
-    setUpdateFwdToError(undefined);
-    showSaved(false);
-    if (clientState === undefined) {
-      console.error('onSelectedFwdToSubmit: clientState is undefined');
-      setUpdateFwdToError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-      return;
-    }
-    if (!selectedFwdToEmail) {
-      setUpdateFwdToError('No forward-to address has been selected.');
-      return;
-    }
+    if (isSubmitting || !selectedFwdToEmail) return;
 
     const fwdToEmail = selectedFwdToEmail;
+    setUpdateFwdToError(undefined);
+    setIsSaved(false);
     setIsSubmitting(true);
     try {
-      const client = new ICloudClient(
-        clientState.setupUrl,
-        clientState.webservices,
-        clientState
-      );
-      const pms = new PremiumMailSettings(client);
-      await pms.updateForwardToHme(fwdToEmail);
+      await new PremiumMailSettings(client).updateForwardToHme(fwdToEmail);
       updateCachedHmeList(client, setCachedForwardTo(fwdToEmail)).catch(
         console.debug
       );
-      if (!isMountedRef.current) return;
-      // A list that loaded during the update may have shown the old address.
       setSavedFwdToEmail(fwdToEmail);
       setPickedFwdToEmail(undefined);
-      showSaved(true);
+      setIsSaved(true);
     } catch (e) {
-      if (!isMountedRef.current) return;
       if (isAuthError(e)) {
         onSessionExpired();
       } else {
         setUpdateFwdToError(toUserMessage(e));
       }
     } finally {
-      if (isMountedRef.current) setIsSubmitting(false);
+      setIsSubmitting(false);
     }
   };
 
-  // Once addresses are shown, reloading them keeps them on screen.
-  if (isFetching && fwdToEmails === undefined) {
+  if (fwdToEmails === undefined && isFetching) {
     return (
       <div className="flex min-h-[120px] items-center justify-center">
         <LoadingIndicator label="Loading forwarding addresses" />
@@ -1763,7 +1531,8 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
     );
   }
 
-  if (listHmeError !== undefined) {
+  // Once addresses are shown, a failed reload keeps them on screen.
+  if (fwdToEmails === undefined && listHmeError !== undefined) {
     return (
       <div className="p-3">
         <ErrorMessage inset>{listHmeError}</ErrorMessage>
@@ -1788,7 +1557,7 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
               <input
                 onChange={() => {
                   setPickedFwdToEmail(fwdToEmail);
-                  showSaved(false);
+                  setIsSaved(false);
                 }}
                 checked={isSelected}
                 id={`radio-${key}`}
@@ -1809,9 +1578,7 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
           Save changes
         </LoadingButton>
         <StatusMessage message={isSaved ? 'Saved' : undefined} />
-        {isUnreachable && (
-          <ErrorMessage inset>{ICLOUD_UNREACHABLE_COPY}</ErrorMessage>
-        )}
+        {listHmeError && <ErrorMessage inset>{listHmeError}</ErrorMessage>}
         {updateFwdToError && (
           <ErrorMessage inset>{updateFwdToError}</ErrorMessage>
         )}
@@ -1887,8 +1654,8 @@ const SettingsSection = (props: {
 };
 
 const Options = (props: {
-  client?: ICloudClient;
-  signOutCallback?: () => void;
+  client: ICloudClient;
+  signOutCallback: () => void;
   onSessionExpired: () => void;
 }) => {
   return (
@@ -1898,7 +1665,10 @@ const Options = (props: {
           title="Forward-to address"
           description="Choose where new Hide My Email messages are delivered."
         >
-          <SelectFwdToForm onSessionExpired={props.onSessionExpired} />
+          <SelectFwdToForm
+            client={props.client}
+            onSessionExpired={props.onSessionExpired}
+          />
         </SettingsSection>
         <SettingsSection
           title="Autofill"
@@ -1911,19 +1681,17 @@ const Options = (props: {
             <Disclaimer />
           </div>
         </SettingsSection>
-        {props.client && props.signOutCallback && (
-          <SettingsSection
-            title="Account"
-            description="Signs you out of iCloud in this browser, not just this extension."
-          >
-            <div className="p-1">
-              <SignOutButton
-                callback={props.signOutCallback}
-                client={props.client}
-              />
-            </div>
-          </SettingsSection>
-        )}
+        <SettingsSection
+          title="Account"
+          description="Signs you out of iCloud in this browser, not just this extension."
+        >
+          <div className="p-1">
+            <SignOutButton
+              callback={props.signOutCallback}
+              client={props.client}
+            />
+          </div>
+        </SettingsSection>
       </div>
     </TitledComponent>
   );
@@ -1983,25 +1751,14 @@ const Popup = () => {
     useBrowserStorageState('clientState', undefined);
   const [selectedView, setSelectedView] = useState<PopupView>();
   const client = useIdentityStableClient(clientState);
-  const [isOpening, setIsOpening] = useState(true);
   const [isChecking, setIsChecking] = useState(false);
   const [isUnreachable, setIsUnreachable] = useState(false);
-  const [viewKey, setViewKey] = useState(0);
   // Whether the extension may access iCloud; undefined until checked.
   const [hasAccess, setHasAccess] = useState<boolean>();
-  // Only the latest access check may update the popup.
-  const latestAccessCheckRef = useRef(0);
-  // Only the latest session check may update the popup.
-  const latestCheckRef = useRef(0);
-  // The identity of the last stored session that was checked, so that the
-  // popup's own updates to clientState do not trigger another validation.
-  const checkedIdentityRef = useRef<string>();
-  const hasCheckedOnOpenRef = useRef(false);
 
   const checkAccess = useCallback(async (): Promise<boolean> => {
-    const checkId = ++latestAccessCheckRef.current;
     const granted = await hasICloudAccess();
-    if (checkId === latestAccessCheckRef.current) setHasAccess(granted);
+    setHasAccess(granted);
     return granted;
   }, []);
 
@@ -2021,118 +1778,59 @@ const Popup = () => {
     };
   }, [checkAccess]);
 
-  // Without access, iCloud rejects every request, which says nothing about
-  // the session. Running checks are therefore ignored, and the session is
-  // checked again once access is allowed.
-  useEffect(() => {
-    if (hasAccess !== false) return;
-
-    latestCheckRef.current += 1;
-    hasCheckedOnOpenRef.current = false;
-    checkedIdentityRef.current = undefined;
-    setIsChecking(false);
-    setIsUnreachable(false);
-  }, [hasAccess]);
-
-  // Looks for a signed-in account on Apple's default and China setup
-  // services when no session is stored.
-  const detectSession = useCallback(async (): Promise<void> => {
-    const checkId = ++latestCheckRef.current;
-    setIsChecking(true);
-    try {
-      const { authState, client } = await detectAuthenticatedClient();
-      if (checkId !== latestCheckRef.current) return;
-
-      setIsUnreachable(authState === 'unknown');
-      if (client !== undefined) {
-        const nextClientState = toClientState(client);
-        checkedIdentityRef.current = clientIdentityKey(nextClientState);
-        setClientState(nextClientState);
-        updateContextMenu(true);
-      }
-    } finally {
-      if (checkId === latestCheckRef.current) setIsChecking(false);
-      setIsOpening(false);
-    }
-  }, [setClientState]);
-
-  // Clears the stored session and the cached addresses once iCloud has
-  // rejected the session, which shows the sign-in instructions. If access to
-  // iCloud was withdrawn meanwhile, the rejection does not count, and the
-  // access instructions are shown instead.
-  const clearRejectedSession = useCallback(async (): Promise<void> => {
-    if (!(await checkAccess())) return;
-
-    checkedIdentityRef.current = undefined;
-    setState(PopupState.SignedOut);
-    setClientState(undefined);
-    performDeauthSideEffects();
+  // Clears the stored session and the cached addresses, which shows the
+  // sign-in instructions. Without access, iCloud rejects every request, so the
+  // session is kept and the access instructions are shown instead. It is
+  // stable, so that it does not restart the views' requests.
+  const clearSession = useCallback(() => {
+    checkAccess()
+      .then((granted) => {
+        if (!granted) return;
+        setState(PopupState.SignedOut);
+        setClientState(undefined);
+        performDeauthSideEffects();
+      })
+      .catch(console.error);
   }, [checkAccess, setClientState, setState]);
 
-  // Only a confirmed sign-out leaves the signed-in views. When iCloud cannot
-  // be reached, the session and the cached addresses are kept.
-  const validateSession = useCallback(
-    async (storedState: ClientState): Promise<AuthState | undefined> => {
-      const checkId = ++latestCheckRef.current;
-      setIsChecking(true);
-      try {
-        const client = constructClient(storedState);
-        const authState = await client.getAuthState();
-        if (checkId !== latestCheckRef.current) return undefined;
-
+  // Validates the stored session, or looks for a signed-in account on Apple's
+  // default and China setup services when none is stored. Only a confirmed
+  // sign-out clears the session; when iCloud cannot be reached, it is kept.
+  const checkSession = useCallback(async (): Promise<void> => {
+    setIsChecking(true);
+    try {
+      const storedState = await getBrowserStorageValue('clientState');
+      if (storedState === undefined) {
+        const { authState, client } = await detectAuthenticatedClient();
         setIsUnreachable(authState === 'unknown');
-        if (authState === 'signedOut') {
-          await clearRejectedSession();
-        } else if (authState === 'authenticated') {
-          const nextClientState = toClientState(client, storedState);
-          const nextIdentityKey = clientIdentityKey(nextClientState);
-          if (clientIdentityKey(storedState) !== nextIdentityKey) {
-            checkedIdentityRef.current = nextIdentityKey;
-            setClientState(nextClientState);
-          }
+        if (client !== undefined) {
+          setClientState(toClientState(client));
+          updateContextMenu(true);
         }
-        return authState;
-      } finally {
-        if (checkId === latestCheckRef.current) setIsChecking(false);
+        return;
       }
-    },
-    [clearRejectedSession, setClientState]
-  );
 
-  // Called by the views when iCloud rejects the session during a request.
-  // It is stable, so that it does not restart the views' requests.
-  const onSessionExpired = useCallback(() => {
-    // Ignore the result of a session check that is still running.
-    latestCheckRef.current += 1;
-    setIsChecking(false);
-    setIsUnreachable(false);
-    clearRejectedSession().catch(console.error);
-  }, [clearRejectedSession]);
+      const client = constructClient(storedState);
+      const authState = await client.getAuthState();
+      if (authState === 'signedOut') {
+        clearSession();
+      } else if (authState === 'authenticated') {
+        const nextClientState = toClientState(client, storedState);
+        if (
+          clientIdentityKey(storedState) !== clientIdentityKey(nextClientState)
+        ) {
+          setClientState(nextClientState);
+        }
+      }
+    } finally {
+      setIsChecking(false);
+    }
+  }, [clearSession, setClientState]);
 
+  // Checked when the popup opens, and again once access is allowed.
   useEffect(() => {
-    if (!hasAccess || isClientStateLoading || hasCheckedOnOpenRef.current) {
-      return;
-    }
-    hasCheckedOnOpenRef.current = true;
-
-    if (clientState === undefined) {
-      detectSession().catch(console.error);
-    } else {
-      setIsOpening(false);
-    }
-  }, [hasAccess, clientState, isClientStateLoading, detectSession]);
-
-  useEffect(() => {
-    if (!hasAccess || isClientStateLoading || clientState === undefined) {
-      return;
-    }
-
-    const identityKey = clientIdentityKey(clientState);
-    if (checkedIdentityRef.current === identityKey) return;
-    checkedIdentityRef.current = identityKey;
-
-    validateSession(clientState).catch(console.error);
-  }, [hasAccess, clientState, isClientStateLoading, validateSession]);
+    if (hasAccess) checkSession().catch(console.error);
+  }, [hasAccess, checkSession]);
 
   useEffect(() => {
     if (state === PopupState.Authenticated) {
@@ -2142,12 +1840,7 @@ const Popup = () => {
     }
   }, [state]);
 
-  if (
-    hasAccess === undefined ||
-    isStateLoading ||
-    isClientStateLoading ||
-    (hasAccess && clientState === undefined && isOpening)
-  ) {
+  if (hasAccess === undefined || isStateLoading || isClientStateLoading) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-background-light p-4 text-text-light dark:bg-background-dark dark:text-text-dark">
         <LoadingIndicator label="Loading popup" />
@@ -2155,18 +1848,8 @@ const Popup = () => {
     );
   }
 
-  const currentState =
-    clientState !== undefined && state === PopupState.SignedOut
-      ? PopupState.AuthenticatedAndManaging
-      : (state as PopupState);
-
   // Without access, the stored session is kept but not used.
-  const isAuthenticated =
-    hasAccess &&
-    clientState !== undefined &&
-    currentState !== PopupState.SignedOut;
-  const optionsClient =
-    clientState?.setupUrl !== undefined ? client : undefined;
+  const isAuthenticated = hasAccess && clientState !== undefined;
   // Until the user navigates, show the view saved in popupState so that a
   // saved generator view does not briefly mount the address list first.
   const activeView: PopupView =
@@ -2183,35 +1866,17 @@ const Popup = () => {
   };
 
   const onSignOut = () => {
-    // Ignore the result of a session check that is still running.
-    latestCheckRef.current += 1;
-    checkedIdentityRef.current = undefined;
-    setIsChecking(false);
-    setIsUnreachable(false);
     setSelectedView('generator');
-    setState(PopupState.SignedOut);
-    setClientState(undefined);
-  };
-
-  const onRetry = async () => {
-    if (clientState === undefined) return;
-
-    if ((await validateSession(clientState)) === 'authenticated') {
-      // Reload the views whose requests failed while iCloud was unreachable.
-      setViewKey((key) => key + 1);
-    }
+    clearSession();
   };
 
   const signInProps: SignInInstructionsProps = {
     isChecking,
     isUnreachable,
     onCheckAgain: () => {
-      detectSession().catch(console.error);
+      checkSession().catch(console.error);
     },
   };
-
-  const sessionProps: SessionProps = { isUnreachable, onSessionExpired };
-  const onCreateAddress = () => onNavigate('generator');
 
   const renderActiveView = () => {
     if (!hasAccess) {
@@ -2229,17 +1894,16 @@ const Popup = () => {
         PopupState.SignedOut,
         client,
         signInProps,
-        sessionProps,
-        onCreateAddress
+        clearSession
       );
     }
 
     if (activeView === 'settings') {
       return (
         <Options
-          client={optionsClient}
+          client={requireClient(client)}
           signOutCallback={onSignOut}
-          onSessionExpired={onSessionExpired}
+          onSessionExpired={clearSession}
         />
       );
     }
@@ -2250,8 +1914,7 @@ const Popup = () => {
         : PopupState.AuthenticatedAndManaging,
       client,
       signInProps,
-      sessionProps,
-      onCreateAddress
+      clearSession
     );
   };
 
@@ -2279,7 +1942,7 @@ const Popup = () => {
           {isAuthenticated && activeView !== 'generator' && (
             <button
               type="button"
-              onClick={onCreateAddress}
+              onClick={() => onNavigate('generator')}
               className={buttonClassName({
                 size: 'compact',
                 fullWidth: false,
@@ -2292,23 +1955,7 @@ const Popup = () => {
           <ThemeSwitch />
         </div>
       </header>
-      {isAuthenticated && isUnreachable && (
-        <div className="border-b border-line-light dark:border-line-dark px-3 py-2">
-          <ErrorMessage>
-            <div className="flex items-center justify-between gap-2">
-              <span>{ICLOUD_UNREACHABLE_COPY}</span>
-              <FooterButton
-                label="Retry"
-                icon={faRefresh}
-                busy={isChecking}
-                onClick={onRetry}
-              />
-            </div>
-          </ErrorMessage>
-        </div>
-      )}
       <main
-        key={viewKey}
         className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain ${
           isAddressListShown ? 'scroll-pt-20' : ''
         }`}

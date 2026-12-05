@@ -165,41 +165,23 @@ export const ErrorMessage = (props: {
   );
 };
 
-type ErrorBoundaryProps = {
-  children?: React.ReactNode;
-  // Clears saved state that could cause the same error again. Offered as a
-  // second action next to "Try again" when set.
-  onReset?: () => Promise<void>;
-  resetLabel?: string;
-};
-
-type ErrorBoundaryState = {
-  hasError: boolean;
-  isResetting: boolean;
-};
-
 export class ErrorBoundary extends React.Component<
-  ErrorBoundaryProps,
-  ErrorBoundaryState
+  {
+    children?: React.ReactNode;
+    // Clears saved state that could cause the same error again.
+    onReset: () => Promise<void>;
+  },
+  { hasError: boolean }
 > {
-  state: ErrorBoundaryState = { hasError: false, isResetting: false };
+  state = { hasError: false };
 
-  static getDerivedStateFromError(): Partial<ErrorBoundaryState> {
+  static getDerivedStateFromError() {
     return { hasError: true };
   }
 
-  private tryAgain = () => {
-    this.setState({ hasError: false, isResetting: false });
-  };
-
   private reset = async () => {
-    this.setState({ isResetting: true });
-    try {
-      await this.props.onReset?.();
-    } catch (e) {
-      console.error(e);
-    }
-    this.tryAgain();
+    await this.props.onReset().catch(console.error);
+    this.setState({ hasError: false });
   };
 
   render() {
@@ -212,34 +194,16 @@ export class ErrorBoundary extends React.Component<
         <div className="space-y-1">
           <h1 className="text-lg font-semibold">Something went wrong</h1>
           <p className="text-pretty text-sm leading-5 text-muted-light dark:text-muted-dark">
-            An unexpected problem occurred.
-            {this.props.onReset &&
-              ' If it keeps happening, reset to start over.'}
+            An unexpected problem occurred. Reset to start over.
           </p>
         </div>
-        <div
-          className={`grid w-full gap-3 ${
-            this.props.onReset ? 'grid-cols-2' : 'grid-cols-1'
-          }`}
+        <button
+          type="button"
+          className={buttonClassName()}
+          onClick={this.reset}
         >
-          <LoadingButton
-            type="button"
-            loading={false}
-            disabled={this.state.isResetting}
-            onClick={this.tryAgain}
-          >
-            Try again
-          </LoadingButton>
-          {this.props.onReset && (
-            <LoadingButton
-              type="button"
-              loading={this.state.isResetting}
-              onClick={this.reset}
-            >
-              {this.props.resetLabel || 'Reset'}
-            </LoadingButton>
-          )}
-        </div>
+          Reset
+        </button>
       </div>
     );
   }

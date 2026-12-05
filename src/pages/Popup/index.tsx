@@ -20,7 +20,7 @@ const container = document.getElementById('app-container') as HTMLElement;
 const root = createRoot(container);
 root.render(
   <StrictMode>
-    <ErrorBoundary onReset={resetPopup} resetLabel="Reset popup">
+    <ErrorBoundary onReset={resetPopup}>
       <Popup />
     </ErrorBoundary>
   </StrictMode>

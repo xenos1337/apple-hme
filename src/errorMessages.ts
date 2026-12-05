@@ -1,6 +1,5 @@
 import {
-  ICloudError,
-  ICloudRequestError,
+  HmeError,
   isAuthError,
   isTransientError,
   RequestTimeoutError,
@@ -43,15 +42,9 @@ export const toUserMessage = (e: unknown): string => {
   if (isTransientError(e)) {
     return ICLOUD_UNREACHABLE_COPY;
   }
-  // Other request failures and plain ICloudErrors describe the request or
-  // internal state rather than something the user can act on.
-  if (
-    e instanceof ICloudRequestError ||
-    !(e instanceof ICloudError) ||
-    e.name === 'ICloudError'
-  ) {
-    return GENERIC_ERROR_COPY;
-  }
-
-  return isDisplayableMessage(e.message) ? e.message : GENERIC_ERROR_COPY;
+  // Only Hide My Email errors carry iCloud's own message; other errors
+  // describe the request or internal state.
+  return e instanceof HmeError && isDisplayableMessage(e.message)
+    ? e.message
+    : GENERIC_ERROR_COPY;
 };
