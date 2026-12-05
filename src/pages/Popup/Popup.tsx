@@ -67,11 +67,16 @@ import {
 } from '../Background/constants';
 import { PopupState } from './stateMachine';
 import {
+  addCachedEmail,
   clearHmeListCache,
   getCachedHmeList,
+  markLocalChanges,
   refreshHmeListCache,
+  removeCachedEmail,
+  setCachedForwardTo,
   updateCachedHmeList,
   updateCachedEmail,
+  withLocalChangesSince,
 } from '../../hmeCache';
 
 type SignInInstructionsProps = {
@@ -399,12 +404,12 @@ const HmeGenerator = (props: {
           note || undefined
         );
         setReservedHme(reservedHme);
-        await updateCachedHmeList(props.client, (result) => ({
-          ...result,
-          hmeEmails: [reservedHme, ...result.hmeEmails],
-        }));
         setLabel(undefined);
         setNote(DEFAULT_HME_NOTE);
+        // The address is reserved even if it cannot be added to the cache.
+        updateCachedHmeList(props.client, addCachedEmail(reservedHme)).catch(
+          console.debug
+        );
       } catch (e) {
         if (isAuthError(e)) {
           onSessionExpired();
@@ -516,23 +521,24 @@ const HmeGenerator = (props: {
   );
 };
 
+type HmeAction = 'activation' | 'deletion';
+
 const HmeDetails = (props: {
   hme: HmeEmail;
   client: ICloudClient;
-  activationCallback: () => void;
+  pendingAction?: HmeAction;
+  onPendingActionChange: (action: HmeAction | undefined) => void;
+  activationCallback: (isActive: boolean) => void;
   deletionCallback: () => void;
   onSessionExpired: () => void;
 }) => {
-  const [isActivateSubmitting, setIsActivateSubmitting] = useState(false);
-  const [isDeleteSubmitting, setIsDeleteSubmitting] = useState(false);
   const [error, setError] = useState<string>();
 
-  // Reset the error and the loaders when a new HME prop is passed to this component
+  // Reset the error when another address is shown. Addresses are compared by
+  // ID, as a refreshed list passes a new object for the same address.
   useEffect(() => {
     setError(undefined);
-    setIsActivateSubmitting(false);
-    setIsDeleteSubmitting(false);
-  }, [props.hme]);
+  }, [props.hme.anonymousId]);
 
   const handleError = (e: unknown) => {
     if (isAuthError(e)) {
@@ -542,34 +548,43 @@ const HmeDetails = (props: {
     }
   };
 
-  const onActivationClick = async () => {
-    setIsActivateSubmitting(true);
+  // Only one action runs on an address at a time, so that, for example, a
+  // reactivation cannot hide the Delete button while a deletion is running.
+  const runAction = async (
+    action: HmeAction,
+    request: (pms: PremiumMailSettings) => Promise<void>
+  ) => {
+    if (props.pendingAction !== undefined) return;
+
+    props.onPendingActionChange(action);
+    setError(undefined);
     try {
-      const pms = new PremiumMailSettings(props.client);
-      if (props.hme.isActive) {
-        await pms.deactivateHme(props.hme.anonymousId);
-      } else {
-        await pms.reactivateHme(props.hme.anonymousId);
-      }
-      props.activationCallback();
+      await request(new PremiumMailSettings(props.client));
     } catch (e) {
       handleError(e);
     } finally {
-      setIsActivateSubmitting(false);
+      props.onPendingActionChange(undefined);
     }
   };
 
-  const onDeletionClick = async () => {
-    setIsDeleteSubmitting(true);
-    try {
-      const pms = new PremiumMailSettings(props.client);
-      await pms.deleteHme(props.hme.anonymousId);
+  const onActivationClick = () => {
+    const { anonymousId, isActive } = props.hme;
+    return runAction('activation', async (pms) => {
+      if (isActive) {
+        await pms.deactivateHme(anonymousId);
+      } else {
+        await pms.reactivateHme(anonymousId);
+      }
+      props.activationCallback(!isActive);
+    });
+  };
+
+  const onDeletionClick = () => {
+    const { anonymousId } = props.hme;
+    return runAction('deletion', async (pms) => {
+      await pms.deleteHme(anonymousId);
       props.deletionCallback();
-    } catch (e) {
-      handleError(e);
-    } finally {
-      setIsDeleteSubmitting(false);
-    }
+    });
   };
 
   const onCopyClick = async () => {
@@ -584,6 +599,13 @@ const HmeDetails = (props: {
 
   const btnClassName =
     'w-full min-h-[42px] justify-center text-white dark:text-text-dark focus:ring-2 focus:outline-none font-semibold rounded-lg px-2 py-3 text-center inline-flex items-center';
+  // Disabled buttons keep the colours of LoadingButton's disabled style.
+  const actionBtnClassName =
+    'bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20';
+  const dangerBtnClassName =
+    'bg-red-600 hover:bg-red-700 dark:bg-red-950 dark:hover:bg-red-900 focus:ring-red-500/30 dark:focus:ring-red-500/20';
+  const isActivationPending = props.pendingAction === 'activation';
+  const isDeletionPending = props.pendingAction === 'deletion';
   const labelClassName = 'font-bold text-text-light dark:text-text-dark';
   const valueClassName =
     'text-muted-light dark:text-muted-dark truncate tabular-nums';
@@ -648,21 +670,27 @@ const HmeDetails = (props: {
         <LoadingButton
           title={props.hme.isActive ? 'Deactivate' : 'Reactivate'}
           className={`${btnClassName} ${
-            props.hme.isActive
-              ? 'bg-red-600 hover:bg-red-700 dark:bg-red-950 dark:hover:bg-red-900 focus:ring-red-500/30 dark:focus:ring-red-500/20'
-              : 'bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20'
+            isDeletionPending
+              ? ''
+              : props.hme.isActive
+              ? dangerBtnClassName
+              : actionBtnClassName
           }`}
           onClick={onActivationClick}
-          loading={isActivateSubmitting}
+          loading={isActivationPending}
+          disabled={isDeletionPending}
         >
           <FontAwesomeIcon icon={props.hme.isActive ? faBan : faRefresh} />
         </LoadingButton>
         {!props.hme.isActive && (
           <LoadingButton
             title="Delete"
-            className={`${btnClassName} bg-red-600 hover:bg-red-700 dark:bg-red-950 dark:hover:bg-red-900 focus:ring-red-500/30 dark:focus:ring-red-500/20 col-span-3`}
+            className={`${btnClassName} ${
+              isActivationPending ? '' : dangerBtnClassName
+            } col-span-3`}
             onClick={onDeletionClick}
-            loading={isDeleteSubmitting}
+            loading={isDeletionPending}
+            disabled={isActivationPending}
           >
             <FontAwesomeIcon icon={faTrashAlt} className="mr-1" /> Delete
           </LoadingButton>
@@ -693,12 +721,15 @@ const HmeListItem = (props: {
   client: ICloudClient;
   isExpanded: boolean;
   onToggleSettings: () => void;
-  activationCallback: () => void;
+  activationCallback: (isActive: boolean) => void;
   deletionCallback: () => void;
   onSessionExpired: () => void;
 }) => {
   const [isCopied, setIsCopied] = useState(false);
   const [isAutofillSubmitting, setIsAutofillSubmitting] = useState(false);
+  // Kept here rather than in the details, so that closing and reopening them
+  // while a request runs does not enable the actions again.
+  const [pendingAction, setPendingAction] = useState<HmeAction>();
 
   useEffect(() => {
     setIsCopied(false);
@@ -821,6 +852,8 @@ const HmeListItem = (props: {
           <HmeDetails
             client={props.client}
             hme={props.hme}
+            pendingAction={pendingAction}
+            onPendingActionChange={setPendingAction}
             activationCallback={props.activationCallback}
             deletionCallback={props.deletionCallback}
             onSessionExpired={props.onSessionExpired}
@@ -876,14 +909,23 @@ const HmeManager = (props: {
     let isMounted = true;
     const fetchHmeList = async () => {
       setIsFetching(true);
+      // Changes made while the lists below load may be missing from them, so
+      // they are applied again before a list is shown.
+      const mark = markLocalChanges();
+      const showList = (result: ListHmeResult) =>
+        setFetchedHmeEmails(
+          sortByNewest(
+            withLocalChangesSince(mark, props.client, result).hmeEmails
+          )
+        );
       try {
         const cached = await readCachedHmeList(props.client);
         if (!isMounted) return;
-        if (cached) setFetchedHmeEmails(sortByNewest(cached.hmeEmails));
+        if (cached) showList(cached);
 
         const result = await refreshHmeListCache(props.client);
         if (isMounted) {
-          setFetchedHmeEmails(sortByNewest(result.hmeEmails));
+          showList(result);
           setHmeEmailsError(undefined);
         }
       } catch (e) {
@@ -924,32 +966,35 @@ const HmeManager = (props: {
       </ErrorMessage>
     );
 
-  const activationCallbackFactory = (hmeEmail: HmeEmail) => () => {
-    const newHmeEmail = { ...hmeEmail, isActive: !hmeEmail.isActive };
-    setFetchedHmeEmails((prevFetchedHmeEmails) =>
-      prevFetchedHmeEmails?.map((item) =>
-        isEqual(item, hmeEmail) ? newHmeEmail : item
-      )
-    );
-    updateCachedHmeList(
-      props.client,
-      updateCachedEmail(hmeEmail, () => newHmeEmail)
-    ).catch(console.debug);
-  };
+  // Addresses are matched by ID, as the list may have been refreshed since
+  // the request started.
+  const activationCallbackFactory =
+    (anonymousId: string) => (isActive: boolean) => {
+      const setIsActive = (hmeEmail: HmeEmail): HmeEmail => ({
+        ...hmeEmail,
+        isActive,
+      });
+      setFetchedHmeEmails((prevFetchedHmeEmails) =>
+        prevFetchedHmeEmails?.map((item) =>
+          item.anonymousId === anonymousId ? setIsActive(item) : item
+        )
+      );
+      updateCachedHmeList(
+        props.client,
+        updateCachedEmail(anonymousId, setIsActive)
+      ).catch(console.debug);
+    };
 
-  const deletionCallbackFactory = (hmeEmail: HmeEmail) => () => {
+  const deletionCallbackFactory = (anonymousId: string) => () => {
     setExpandedHmeId((currentId) =>
-      currentId === hmeEmail.anonymousId ? undefined : currentId
+      currentId === anonymousId ? undefined : currentId
     );
     setFetchedHmeEmails((prevFetchedHmeEmails) =>
-      prevFetchedHmeEmails?.filter((item) => !isEqual(item, hmeEmail))
+      prevFetchedHmeEmails?.filter((item) => item.anonymousId !== anonymousId)
     );
-    updateCachedHmeList(props.client, (result) => ({
-      ...result,
-      hmeEmails: result.hmeEmails.filter(
-        (item) => item.anonymousId !== hmeEmail.anonymousId
-      ),
-    })).catch(console.debug);
+    updateCachedHmeList(props.client, removeCachedEmail(anonymousId)).catch(
+      console.debug
+    );
   };
 
   const hmeListGrid = (fetchedHmeEmails: HmeEmail[]) => {
@@ -1003,8 +1048,10 @@ const HmeManager = (props: {
                           : hme.anonymousId
                       )
                     }
-                    activationCallback={activationCallbackFactory(hme)}
-                    deletionCallback={deletionCallbackFactory(hme)}
+                    activationCallback={activationCallbackFactory(
+                      hme.anonymousId
+                    )}
+                    deletionCallback={deletionCallbackFactory(hme.anonymousId)}
                     onSessionExpired={onSessionExpired}
                   />
                 ))}
@@ -1201,6 +1248,9 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
       setIsUnreachable(false);
       setIsFetching(true);
 
+      // A Forward To address saved while the lists below load is applied to
+      // them again.
+      const mark = markLocalChanges();
       let cached: ListHmeResult | undefined;
       try {
         if (clientState?.setupUrl === undefined) {
@@ -1213,9 +1263,10 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
           clientState.webservices,
           clientState
         );
-        cached = await readCachedHmeList(client);
+        const stored = await readCachedHmeList(client);
         if (!isMounted) return;
-        if (cached) {
+        if (stored) {
+          cached = withLocalChangesSince(mark, client, stored);
           setFwdToEmails(cached.forwardToEmails);
           setSelectedFwdToEmail(cached.selectedForwardTo);
           setIsFetching(false);
@@ -1246,7 +1297,11 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
           setClientState(nextClientState);
         }
 
-        const result = await refreshHmeListCache(client);
+        const result = withLocalChangesSince(
+          mark,
+          client,
+          await refreshHmeListCache(client)
+        );
         if (isMounted) {
           setFwdToEmails((prevState) =>
             isEqual(prevState, result.forwardToEmails)
@@ -1291,10 +1346,12 @@ const SelectFwdToForm = (props: { onSessionExpired: () => void }) => {
         );
         const pms = new PremiumMailSettings(client);
         await pms.updateForwardToHme(selectedFwdToEmail);
-        await updateCachedHmeList(client, (result) => ({
-          ...result,
-          selectedForwardTo: selectedFwdToEmail,
-        }));
+        // A list that loaded during the update may have shown the old address.
+        setSelectedFwdToEmail(selectedFwdToEmail);
+        updateCachedHmeList(
+          client,
+          setCachedForwardTo(selectedFwdToEmail)
+        ).catch(console.debug);
       } catch (e) {
         if (isAuthError(e)) {
           onSessionExpired();
