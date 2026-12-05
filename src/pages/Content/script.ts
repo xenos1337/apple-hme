@@ -41,20 +41,50 @@ const noTarget = (reason: AutofillFailureReason): AutofillResponse => ({
   reason,
 });
 
-// The focused element, including one inside open shadow roots.
-const getFocusedElement = (): Element | null => {
+// Elements of same-origin frames belong to the window of their frame, so they
+// are checked and filled through that window's interfaces.
+const windowOf = (element: Element): Window & typeof globalThis =>
+  element.ownerDocument.defaultView ?? window;
+
+// The document of a frame element, or null when it is not a frame or its
+// document is cross-origin and therefore inaccessible.
+const getFrameDocument = (element: Element): Document | null => {
+  const view = windowOf(element);
+  return element instanceof view.HTMLIFrameElement ||
+    element instanceof view.HTMLFrameElement
+    ? element.contentDocument
+    : null;
+};
+
+// The focused element, including one inside open shadow roots and, with
+// `includeFrames`, inside same-origin frames. For a focused cross-origin
+// frame, the frame element itself is returned.
+const getFocusedElement = (includeFrames = false): Element | null => {
   let element = document.activeElement;
-  while (element?.shadowRoot?.activeElement) {
-    element = element.shadowRoot.activeElement;
+  while (element !== null) {
+    const next =
+      element.shadowRoot?.activeElement ??
+      (includeFrames ? getFrameDocument(element)?.activeElement : null);
+    if (!next) {
+      break;
+    }
+    element = next;
   }
   return element;
 };
 
-const isEditable = (element: Element): boolean =>
-  element instanceof HTMLInputElement ||
-  element instanceof HTMLTextAreaElement ||
-  element instanceof HTMLSelectElement ||
-  (element instanceof HTMLElement && element.isContentEditable);
+const isInput = (element: Element): element is HTMLInputElement =>
+  element instanceof windowOf(element).HTMLInputElement;
+
+const isEditable = (element: Element): boolean => {
+  const view = windowOf(element);
+  return (
+    element instanceof view.HTMLInputElement ||
+    element instanceof view.HTMLTextAreaElement ||
+    element instanceof view.HTMLSelectElement ||
+    (element instanceof view.HTMLElement && element.isContentEditable)
+  );
+};
 
 const isFillable = (element: HTMLInputElement): boolean =>
   FILLABLE_INPUT_TYPES.includes(element.type) &&
@@ -68,7 +98,7 @@ const fitsInto = (element: HTMLInputElement, text: string): boolean =>
 const checkTarget = (
   element: Element | null | undefined
 ): HTMLInputElement | AutofillFailureReason => {
-  if (element instanceof HTMLInputElement && isFillable(element)) {
+  if (element && isInput(element) && isFillable(element)) {
     return element;
   }
   return element && isEditable(element) ? 'unsupported-field' : 'no-target';
@@ -174,7 +204,7 @@ const showSpinner = (target: HTMLInputElement): (() => void) => {
 const fill = (target: HTMLInputElement, text: string): void => {
   // The native setter keeps frameworks such as React aware of the change.
   const setValue = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
+    windowOf(target).HTMLInputElement.prototype,
     'value'
   )?.set;
   if (setValue) {
@@ -230,7 +260,10 @@ const startRequest = (requestId: string): AutofillResponse => {
     ),
   });
 
-  return { ok: true };
+  // The length limit lets the background skip addresses that do not fit.
+  return target.maxLength > 0
+    ? { ok: true, maxLength: target.maxLength }
+    : { ok: true };
 };
 
 const completeRequest = (requestId: string, text: string): AutofillResponse => {
@@ -257,8 +290,10 @@ const completeRequest = (requestId: string, text: string): AutofillResponse => {
   return { ok: true };
 };
 
+// The popup can only inject into the top frame, which reaches fields in
+// same-origin frames but not in cross-origin ones.
 const fillFocusedElement = (text: string): AutofillResponse => {
-  const target = checkTarget(getFocusedElement());
+  const target = checkTarget(getFocusedElement(true));
   if (typeof target === 'string') {
     return noTarget(target);
   }

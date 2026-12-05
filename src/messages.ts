@@ -34,9 +34,11 @@ export type AutofillFailureReason =
   // does not allow extensions to run.
   | 'unreachable';
 
-// The reply of the content script to an autofill message.
+// The reply of the content script to an autofill message. The reply to a
+// loading message carries the maximum length of the picked field, if it has
+// one, so that an address that would not fit is never reserved.
 export type AutofillResponse =
-  | { ok: true }
+  | { ok: true; maxLength?: number }
   | { ok: false; reason: AutofillFailureReason };
 
 // The document the content script was injected into. Where the browser
@@ -58,13 +60,23 @@ const isAutofillResponse = (value: unknown): value is AutofillResponse => {
     return false;
   }
 
-  const { ok, reason } = value as Record<string, unknown>;
-  return ok === true || (ok === false && typeof reason === 'string');
+  const { ok, reason, maxLength } = value as Record<string, unknown>;
+  if (ok === true) {
+    return (
+      maxLength === undefined ||
+      (typeof maxLength === 'number' && Number.isInteger(maxLength))
+    );
+  }
+  return ok === false && typeof reason === 'string';
 };
+
+// The extension's own pages cannot be scripted, not even with activeTab.
+export const isExtensionPageUrl = (url: string | undefined): boolean =>
+  url !== undefined && url.startsWith(browser.runtime.getURL(''));
 
 // Injects the content script into the given frame, the top frame by default.
 // Resolves to undefined when the page does not allow the injection.
-export const injectContentScript = async (
+const injectContentScript = async (
   tabId: number,
   frameId?: number
 ): Promise<ContentScriptTarget | undefined> => {
@@ -94,6 +106,19 @@ export const injectContentScript = async (
   }
 };
 
+// Returns the content script of the given frame, the top frame by default,
+// injecting it into web pages. Extension pages are messaged directly instead:
+// the user guide runs the content script itself, and other extension pages
+// do not reply. `documentUrl` is the URL of the frame, if known.
+export const getContentScript = async (
+  tabId: number,
+  frameId?: number,
+  documentUrl?: string
+): Promise<ContentScriptTarget | undefined> =>
+  isExtensionPageUrl(documentUrl)
+    ? { tabId, frameId: frameId ?? 0 }
+    : injectContentScript(tabId, frameId);
+
 // Sends a message to an already injected content script without injecting it
 // again, so that a page navigated to in the meantime never receives it.
 export const sendMessageToContentScript = async (
@@ -119,9 +144,9 @@ export const sendMessageToContentScript = async (
   }
 };
 
-// Injects the content script into the given tab, the active one by default,
-// and sends it a message. Never rejects; delivery problems are reported as
-// `{ ok: false, reason: 'unreachable' }`.
+// Sends a message to the content script of the given tab, the active one by
+// default, injecting it first where needed. Never rejects; delivery problems
+// are reported as `{ ok: false, reason: 'unreachable' }`.
 export const sendMessageToTab = async (
   type: MessageType,
   data: AutofillData,
@@ -141,7 +166,12 @@ export const sendMessageToTab = async (
     return UNREACHABLE;
   }
 
-  const target = await injectContentScript(tab.id, options.frameId);
+  // The URL of the tab is the URL of its top frame only.
+  const target = await getContentScript(
+    tab.id,
+    options.frameId,
+    options.frameId ? undefined : tab.url
+  );
   if (target === undefined) {
     return UNREACHABLE;
   }

@@ -4,12 +4,13 @@ import ICloudClient, {
   CN_SETUP_URL,
   DEFAULT_SETUP_URL,
   detectAuthenticatedClient,
+  HmeEmail,
   isTransientError,
   PremiumMailSettings,
 } from '../../iCloudClient';
 import {
   AutofillData,
-  injectContentScript,
+  getContentScript,
   MessageType,
   sendMessageToContentScript,
 } from '../../messages';
@@ -24,17 +25,25 @@ import {
 } from '../../storage';
 import {
   AUTOFILL_ERROR_NOTIFICATION_COPY,
+  AUTOFILL_PENDING_NOTIFICATION_COPY,
   AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY,
   CONTEXT_MENU_ITEM_ID,
+  DEFAULT_LABEL_COPY,
+  FIELD_TOO_SHORT_NOTIFICATION_COPY,
   ICLOUD_UNREACHABLE_COPY,
   NOTIFICATION_MESSAGE_COPY,
   NOTIFICATION_TITLE_COPY,
   SIGNED_IN_CTA_COPY,
   SIGNED_OUT_CTA_COPY,
   SIGNED_OUT_NOTIFICATION_COPY,
+  UNFILLED_ADDRESS_NOTIFICATION_COPY,
   UNSUPPORTED_FIELD_NOTIFICATION_COPY,
 } from './constants';
-import { clearHmeListCache } from '../../hmeCache';
+import {
+  addCachedEmail,
+  clearHmeListCache,
+  updateCachedHmeList,
+} from '../../hmeCache';
 
 const clientFromState = (clientState: ClientState): ICloudClient =>
   new ICloudClient(clientState.setupUrl, clientState.webservices, clientState);
@@ -67,6 +76,30 @@ const notify = (message: string): void => {
 
 // ===== Context menu =====
 
+const USER_GUIDE_URL = browser.runtime.getURL('userguide.html');
+
+const isUserGuideUrl = (url: string): boolean =>
+  url.split(/[?#]/)[0] === USER_GUIDE_URL;
+
+const isWebUrl = (url: string): boolean => {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+// The menu is offered on websites and in the user guide's demo, but not on
+// browser pages or in the extension's popup. Both Chromium and Firefox accept
+// the extension's own scheme in these patterns, and match them against the
+// URL of the frame that was right-clicked.
+const CONTEXT_MENU_DOCUMENT_URL_PATTERNS = [
+  'http://*/*',
+  'https://*/*',
+  `${USER_GUIDE_URL}*`,
+];
+
 // Menu items persist across browser restarts in Chromium and, for Firefox
 // event pages, across browser and extension restarts. The item is therefore
 // only created from runtime.onInstalled; creating it at the top level would
@@ -93,6 +126,7 @@ const createContextMenu = (): Promise<void> => {
           id: CONTEXT_MENU_ITEM_ID,
           title: isSignedIn ? SIGNED_IN_CTA_COPY : SIGNED_OUT_CTA_COPY,
           contexts: ['editable'],
+          documentUrlPatterns: CONTEXT_MENU_DOCUMENT_URL_PATTERNS,
           enabled: isSignedIn,
           visible: normaliseOptions(options).autofill.contextMenu,
         },
@@ -221,22 +255,46 @@ browser.storage.onChanged.addListener((changes, namespace) => {
   updateContextMenu({ visible: isVisible }).catch(console.debug);
 });
 
-// Upon clicking on the context menu item, we generate an email, reserve it, and emit it back to the content script
-const onContextMenuClicked = async (
-  info: browser.Menus.OnClickData,
-  tab: browser.Tabs.Tab | undefined
-) => {
-  if (info.menuItemId !== CONTEXT_MENU_ITEM_ID) {
-    return;
-  }
+// Chrome stops an idle service worker after 30 seconds, even while it waits
+// for iCloud, and Firefox suspends an idle event page. Calling an extension
+// API resets the idle timer in both, so one is called regularly while an
+// address is being created.
+const KEEP_ALIVE_INTERVAL_MS = 20 * 1000;
 
+const keepAlive = (): (() => void) => {
+  const interval = setInterval(() => {
+    browser.runtime.getPlatformInfo().catch(console.debug);
+  }, KEEP_ALIVE_INTERVAL_MS);
+  return () => clearInterval(interval);
+};
+
+// The frames, by tab and frame ID, for which an address is being created, so
+// that clicking the menu item again meanwhile does not reserve another one.
+const pendingAutofills = new Set<string>();
+
+// Addresses are labelled with the website they are for. Other pages, such as
+// the user guide, get a neutral label, so that no extension URL is sent.
+const labelFor = (url: string): string =>
+  isWebUrl(url) ? new URL(url).hostname : DEFAULT_LABEL_COPY;
+
+type AutofillTarget = {
+  tabId: number;
+  frameId: number;
+  documentUrl: string;
+};
+
+// Generates and reserves an address and fills it into the right-clicked
+// field. A reserved address is never lost: it is added to the popup's cache,
+// and when it cannot be filled, the user is told which address was created.
+const autofillNewAddress = async ({
+  tabId,
+  frameId,
+  documentUrl,
+}: AutofillTarget): Promise<void> => {
   // The content script is injected once, into the document that was
-  // right-clicked. Later messages go to that document only and are tied to
-  // the field it picks for this request.
-  const target =
-    tab?.id === undefined
-      ? undefined
-      : await injectContentScript(tab.id, info.frameId);
+  // right-clicked; the user guide runs it already. Later messages go to that
+  // document only and are tied to the field it picks for this request.
+  const target = await getContentScript(tabId, frameId, documentUrl);
   if (target === undefined) {
     notify(AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY);
     return;
@@ -265,29 +323,36 @@ const onContextMenuClicked = async (
     await sendAutofillMessage({ error: true, requestId });
   };
 
+  let client: ICloudClient;
   let hme: string;
+  let reserved: HmeEmail;
   try {
-    const serializedUrl = info.pageUrl || tab?.url;
-    const hostname = serializedUrl ? new URL(serializedUrl).hostname : '';
+    const session = await checkSession();
 
-    const { authState, client } = await checkSession();
-
-    if (authState === 'signedOut') {
+    if (session.authState === 'signedOut') {
       await performDeauthSideEffects();
       await reportFailure(SIGNED_OUT_NOTIFICATION_COPY);
       return;
     }
 
-    if (authState !== 'authenticated' || client === undefined) {
+    if (session.authState !== 'authenticated' || session.client === undefined) {
       await reportFailure(ICLOUD_UNREACHABLE_COPY);
       return;
     }
 
+    client = session.client;
     await performAuthSideEffects(client).catch(console.debug);
 
     const pms = new PremiumMailSettings(client);
     hme = await pms.generateHme();
-    await pms.reserveHme(hme, hostname);
+
+    // An address that does not fit into the field is not reserved.
+    if (loading.maxLength !== undefined && hme.length > loading.maxLength) {
+      await reportFailure(FIELD_TOO_SHORT_NOTIFICATION_COPY);
+      return;
+    }
+
+    reserved = await pms.reserveHme(hme, labelFor(documentUrl));
   } catch (e) {
     console.error('Failed to generate and reserve a Hide My Email address', e);
     await reportFailure(
@@ -298,8 +363,66 @@ const onContextMenuClicked = async (
     return;
   }
 
-  // Send the generated email to the same input
-  await sendAutofillMessage({ data: hme, requestId });
+  // The address is reserved even if it cannot be added to the cache.
+  const cacheUpdate = updateCachedHmeList(
+    client,
+    addCachedEmail(reserved)
+  ).catch(console.debug);
+
+  // Send the reserved address to the same field. The field may be gone, or
+  // the page may have navigated away or been closed in the meantime.
+  const filled = await sendAutofillMessage({ data: hme, requestId });
+  if (!filled.ok) {
+    notify(UNFILLED_ADDRESS_NOTIFICATION_COPY(hme));
+  }
+
+  await cacheUpdate;
+};
+
+// Upon clicking on the context menu item, we generate an address, reserve it,
+// and fill it into the right-clicked field.
+const onContextMenuClicked = async (
+  info: browser.Menus.OnClickData,
+  tab: browser.Tabs.Tab | undefined
+): Promise<void> => {
+  if (info.menuItemId !== CONTEXT_MENU_ITEM_ID) {
+    return;
+  }
+
+  // Chromium and Firefox only report `frameUrl` for clicks in a subframe.
+  const frameId = info.frameId ?? 0;
+  const documentUrl =
+    (frameId === 0 ? undefined : info.frameUrl) ?? info.pageUrl ?? '';
+
+  // Clicks outside a tab, such as in the extension's popup, come without a
+  // tab or with tab ID -1, or in Firefox with the active tab but the URL of
+  // the popup. Browser and other extension pages cannot be filled either.
+  if (
+    tab?.id === undefined ||
+    tab.id < 0 ||
+    !(isWebUrl(documentUrl) || isUserGuideUrl(documentUrl))
+  ) {
+    notify(AUTOFILL_UNAVAILABLE_NOTIFICATION_COPY);
+    return;
+  }
+
+  const pendingKey = `${tab.id}:${frameId}`;
+  if (pendingAutofills.has(pendingKey)) {
+    notify(AUTOFILL_PENDING_NOTIFICATION_COPY);
+    return;
+  }
+
+  pendingAutofills.add(pendingKey);
+  const stopKeepAlive = keepAlive();
+  try {
+    await autofillNewAddress({ tabId: tab.id, frameId, documentUrl });
+  } catch (e) {
+    console.error('Failed to autofill a Hide My Email address', e);
+    notify(AUTOFILL_ERROR_NOTIFICATION_COPY);
+  } finally {
+    stopKeepAlive();
+    pendingAutofills.delete(pendingKey);
+  }
 };
 
 if (browser.contextMenus) {
