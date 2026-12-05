@@ -21,7 +21,9 @@ import React, {
   DetailedHTMLProps,
   ReactElement,
   ReactNode,
+  useCallback,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -269,22 +271,39 @@ const HmeGenerator = (props: { client: ICloudClient }) => {
   const [note, setNote] = useState(DEFAULT_HME_NOTE);
   const [label, setLabel] = useState<string>();
 
-  useEffect(() => {
-    const fetchHmeEmail = async () => {
-      setHmeError(undefined);
-      setIsEmailRefreshSubmitting(true);
-      try {
-        const pms = new PremiumMailSettings(props.client);
-        setHmeEmail(await pms.generateHme());
-      } catch (e) {
-        setHmeError(e.toString());
-      } finally {
-        setIsEmailRefreshSubmitting(false);
-      }
-    };
+  const isMountedRef = useRef(false);
+  const latestGenerateRequestRef = useRef(0);
 
-    fetchHmeEmail();
-  }, [props.client]);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const generateHmeEmail = useCallback(async (client: ICloudClient) => {
+    // Only the latest request may update the address, so an earlier response
+    // cannot replace the address the user is about to reserve.
+    const requestId = ++latestGenerateRequestRef.current;
+    const isLatestRequest = () =>
+      isMountedRef.current && requestId === latestGenerateRequestRef.current;
+
+    setHmeError(undefined);
+    setIsEmailRefreshSubmitting(true);
+    try {
+      const pms = new PremiumMailSettings(client);
+      const generatedHme = await pms.generateHme();
+      if (isLatestRequest()) setHmeEmail(generatedHme);
+    } catch (e) {
+      if (isLatestRequest()) setHmeError(e.toString());
+    } finally {
+      if (isLatestRequest()) setIsEmailRefreshSubmitting(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    generateHmeEmail(props.client);
+  }, [props.client, generateHmeEmail]);
 
   useEffect(() => {
     const getTabHost = async () => {
@@ -304,18 +323,9 @@ const HmeGenerator = (props: { client: ICloudClient }) => {
   }, []);
 
   const onEmailRefreshClick = async () => {
-    setIsEmailRefreshSubmitting(true);
     setReservedHme(undefined);
-    setHmeError(undefined);
     setReserveError(undefined);
-    try {
-      const pms = new PremiumMailSettings(props.client);
-      setHmeEmail(await pms.generateHme());
-    } catch (e) {
-      setHmeError(e.toString());
-    } finally {
-      setIsEmailRefreshSubmitting(false);
-    }
+    await generateHmeEmail(props.client);
   };
 
   const onUseSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -760,7 +770,9 @@ const HmeManager = (props: { client: ICloudClient }) => {
     const fetchHmeList = async () => {
       setHmeEmailsError(undefined);
       const cached = await getCachedHmeList(props.client);
-      if (cached && isMounted) {
+      if (!isMounted) return;
+
+      if (cached) {
         setFetchedHmeEmails(
           [...cached.hmeEmails].sort(
             (a, b) => b.createTimestamp - a.createTimestamp
@@ -928,19 +940,68 @@ const constructClient = (clientState: Store['clientState']): ICloudClient => {
   );
 };
 
+// Only these fields change which session and endpoint a client talks to.
+// Comparing them, instead of the whole clientState, stops refreshed values of
+// other webservices from re-creating clients or re-writing clientState.
+const clientIdentityKey = (
+  clientState: Store['clientState']
+): string | undefined =>
+  clientState === undefined
+    ? undefined
+    : JSON.stringify([
+        clientState.setupUrl,
+        clientState.clientId,
+        clientState.dsid,
+        clientState.webservices?.premiummailsettings?.url,
+      ]);
+
+// Keeps one client per identity so that unrelated popup re-renders do not
+// restart the generate and list requests of views that depend on it. The
+// client is kept in state, updated during render when the identity changes,
+// so that it is built from the full stored webservices.
+const useIdentityStableClient = (
+  clientState: Store['clientState']
+): ICloudClient | undefined => {
+  const identityKey = clientIdentityKey(clientState);
+  const [current, setCurrent] = useState<{
+    identityKey?: string;
+    client?: ICloudClient;
+  }>({});
+
+  if (current.identityKey === identityKey) {
+    return current.client;
+  }
+
+  const next = {
+    identityKey,
+    client:
+      clientState === undefined ? undefined : constructClient(clientState),
+  };
+  setCurrent(next);
+  return next.client;
+};
+
+const requireClient = (client: ICloudClient | undefined): ICloudClient => {
+  if (client === undefined) {
+    throw new Error('Cannot render an authenticated view without a client');
+  }
+
+  return client;
+};
+
 const transitionToNextStateElement = (
   state: PopupState,
-  clientState: Store['clientState']
+  client: ICloudClient | undefined
 ): ReactElement => {
   switch (state) {
     case PopupState.SignedOut: {
       return <SignInInstructions />;
     }
     case PopupState.Authenticated: {
-      return <HmeGenerator client={constructClient(clientState)} />;
+      return <HmeGenerator client={requireClient(client)} />;
     }
     case PopupState.AuthenticatedAndManaging: {
-      return <HmeManager client={constructClient(clientState)} />;
+      return <HmeManager client={requireClient(client)} />;
     }
     default: {
       const exhaustivenessCheck: never = state;
@@ -1005,8 +1066,10 @@ const SelectFwdToForm = () => {
         setIsFetching(false);
       }
       const isClientAuthenticated = await client.isAuthenticated();
+      if (!isMounted) return;
+
       if (!isClientAuthenticated) {
-        if (!cached && isMounted) {
+        if (!cached) {
           setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
           setIsFetching(false);
         }
@@ -1018,7 +1081,9 @@ const SelectFwdToForm = () => {
         webservices: client.webservices,
         ...client.context(),
       };
-      if (!isEqual(clientState, nextClientState)) {
+      if (
+        clientIdentityKey(clientState) !== clientIdentityKey(nextClientState)
+      ) {
         setClientState(nextClientState);
       }
 
@@ -1282,7 +1347,8 @@ const Popup = () => {
   );
   const [clientState, setClientState, isClientStateLoading] =
     useBrowserStorageState('clientState', undefined);
-  const [activeView, setActiveView] = useState<PopupView>('vault');
+  const [selectedView, setSelectedView] = useState<PopupView>();
+  const client = useIdentityStableClient(clientState);
 
   useEffect(() => {
     if (isClientStateLoading || clientState?.setupUrl === undefined) return;
@@ -1305,7 +1371,9 @@ const Popup = () => {
         webservices: client.webservices,
         ...client.context(),
       };
-      if (!isEqual(clientState, nextClientState)) {
+      if (
+        clientIdentityKey(clientState) !== clientIdentityKey(nextClientState)
+      ) {
         setClientState(nextClientState);
       }
     };
@@ -1318,14 +1386,11 @@ const Popup = () => {
 
   useEffect(() => {
     if (state === PopupState.Authenticated) {
-      setActiveView('generator');
-    } else if (
-      state === PopupState.AuthenticatedAndManaging ||
-      (state === PopupState.SignedOut && clientState !== undefined)
-    ) {
-      setActiveView('vault');
+      setSelectedView('generator');
+    } else if (state === PopupState.AuthenticatedAndManaging) {
+      setSelectedView('vault');
     }
-  }, [state, clientState]);
+  }, [state]);
 
   if (isStateLoading || isClientStateLoading) {
     return (
@@ -1343,12 +1408,15 @@ const Popup = () => {
   const isAuthenticated =
     clientState !== undefined && currentState !== PopupState.SignedOut;
   const optionsClient =
-    clientState?.setupUrl !== undefined
-      ? constructClient(clientState)
-      : undefined;
+    clientState?.setupUrl !== undefined ? client : undefined;
+  // Until the user navigates, show the view saved in popupState so that a
+  // saved generator view does not briefly mount the address list first.
+  const activeView: PopupView =
+    selectedView ??
+    (state === PopupState.Authenticated ? 'generator' : 'vault');
 
   const onNavigate = (view: PopupView) => {
-    setActiveView(view);
+    setSelectedView(view);
     if (view === 'vault') {
       setState(PopupState.AuthenticatedAndManaging);
     } else if (view === 'generator') {
@@ -1357,14 +1425,14 @@ const Popup = () => {
   };
 
   const onSignOut = () => {
-    setActiveView('generator');
+    setSelectedView('generator');
     setState(PopupState.SignedOut);
     setClientState(undefined);
   };
 
   const renderActiveView = () => {
     if (!isAuthenticated) {
-      return transitionToNextStateElement(PopupState.SignedOut, clientState);
+      return transitionToNextStateElement(PopupState.SignedOut, client);
     }
 
     if (activeView === 'settings') {
@@ -1375,7 +1443,7 @@ const Popup = () => {
       activeView === 'generator'
         ? PopupState.Authenticated
         : PopupState.AuthenticatedAndManaging,
-      clientState
+      client
     );
   };
 
