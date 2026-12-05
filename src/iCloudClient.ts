@@ -79,6 +79,8 @@ export const isTransientError = (e: unknown): boolean =>
       e.status === 429 ||
       (e.status >= 500 && e.status <= 599)));
 
+export type AuthState = 'authenticated' | 'signedOut' | 'unknown';
+
 type ServiceName = 'premiummailsettings';
 
 export type Webservice = {
@@ -295,12 +297,23 @@ class ICloudClient {
     return webservice.url;
   }
 
-  public async isAuthenticated(): Promise<boolean> {
+  /**
+   * Validates the session. Only an explicit rejection by iCloud counts as
+   * signed out; network failures, timeouts, server errors and unexpected
+   * responses (such as captive portals) leave the state unknown.
+   */
+  public async getAuthState(): Promise<AuthState> {
     try {
       await this.validateToken();
-      return true;
-    } catch {
-      return false;
+      return 'authenticated';
+    } catch (e) {
+      if (isAuthError(e)) {
+        return 'signedOut';
+      }
+      if (!isTransientError(e)) {
+        console.debug('Could not determine the iCloud session state', e);
+      }
+      return 'unknown';
     }
   }
 
@@ -403,6 +416,31 @@ class ICloudClient {
     }).catch(console.debug);
   }
 }
+
+/**
+ * Looks for a signed-in iCloud session when no client state is stored. Apple's
+ * default and China setup services are checked in parallel, so a slow network
+ * costs one timeout, and a session on the default service takes precedence.
+ * The state is 'unknown' when no session was found but a service could not be
+ * reached.
+ */
+export const detectAuthenticatedClient = async (): Promise<{
+  authState: AuthState;
+  client?: ICloudClient;
+}> => {
+  const clients = ([DEFAULT_SETUP_URL, CN_SETUP_URL] as const).map(
+    (setupUrl) => new ICloudClient(setupUrl)
+  );
+  const states = await Promise.all(
+    clients.map((client) => client.getAuthState())
+  );
+
+  const index = states.indexOf('authenticated');
+  if (index !== -1) {
+    return { authState: 'authenticated', client: clients[index] };
+  }
+  return { authState: states.includes('unknown') ? 'unknown' : 'signedOut' };
+};
 
 export type HmeEmail = {
   origin: 'ON_DEMAND' | 'SAFARI';

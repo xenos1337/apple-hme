@@ -35,11 +35,20 @@ import {
   TitledComponent,
 } from '../../commonComponents';
 import ICloudClient, {
+  AuthState,
+  detectAuthenticatedClient,
   HmeEmail,
   PremiumMailSettings,
 } from '../../iCloudClient';
 import { MessageType, sendMessageToTab } from '../../messages';
-import { DEFAULT_STORE, setBrowserStorageValue, Store } from '../../storage';
+import {
+  ClientState,
+  DEFAULT_STORE,
+  normaliseOptions,
+  setBrowserStorageValue,
+  Store,
+  toClientState,
+} from '../../storage';
 import './Popup.css';
 
 import Fuse from 'fuse.js';
@@ -49,6 +58,8 @@ import { isFirefox } from '../../browserUtils';
 import { useBrowserStorageState } from '../../hooks';
 import {
   CONTEXT_MENU_ITEM_ID,
+  ICLOUD_UNREACHABLE_COPY,
+  SIGNED_IN_CTA_COPY,
   SIGNED_OUT_CTA_COPY,
 } from '../Background/constants';
 import { PopupState } from './stateMachine';
@@ -60,7 +71,13 @@ import {
   updateCachedEmail,
 } from '../../hmeCache';
 
-const SignInInstructions = () => {
+type SignInInstructionsProps = {
+  isChecking: boolean;
+  isUnreachable: boolean;
+  onCheckAgain: () => void;
+};
+
+const SignInInstructions = (props: SignInInstructionsProps) => {
   const userguideUrl = browser.runtime.getURL('userguide.html');
 
   return (
@@ -141,6 +158,17 @@ const SignInInstructions = () => {
             icloud.com
           </a>
         </div>
+        <LoadingButton
+          type="button"
+          loading={props.isChecking}
+          onClick={props.onCheckAgain}
+        >
+          <FontAwesomeIcon icon={faRefresh} className="mr-1" />
+          Check again
+        </LoadingButton>
+        {props.isUnreachable && (
+          <ErrorMessage>{ICLOUD_UNREACHABLE_COPY}</ErrorMessage>
+        )}
       </div>
     </TitledComponent>
   );
@@ -225,13 +253,27 @@ const FooterButton = (
   );
 };
 
-async function performDeauthSideEffects(): Promise<void> {
+async function updateContextMenu(isSignedIn: boolean): Promise<void> {
+  // Firefox for Android has no context menus.
+  if (!browser.contextMenus) {
+    return;
+  }
+
   await browser.contextMenus
-    .update(CONTEXT_MENU_ITEM_ID, {
-      title: SIGNED_OUT_CTA_COPY,
-      enabled: false,
-    })
+    .update(
+      CONTEXT_MENU_ITEM_ID,
+      isSignedIn
+        ? { title: SIGNED_IN_CTA_COPY, enabled: true }
+        : { title: SIGNED_OUT_CTA_COPY, enabled: false }
+    )
     .catch(console.debug);
+}
+
+async function performDeauthSideEffects(): Promise<void> {
+  await Promise.all([
+    clearHmeListCache().catch(console.debug),
+    updateContextMenu(false),
+  ]);
 }
 
 const SignOutButton = (props: {
@@ -244,7 +286,6 @@ const SignOutButton = (props: {
       onClick={async () => {
         await props.client.signOut();
         setBrowserStorageValue('clientState', undefined);
-        clearHmeListCache().catch(console.debug);
         performDeauthSideEffects();
         props.callback();
       }}
@@ -928,11 +969,7 @@ const HmeManager = (props: { client: ICloudClient }) => {
   );
 };
 
-const constructClient = (clientState: Store['clientState']): ICloudClient => {
-  if (clientState === undefined) {
-    throw new Error('Cannot construct client when client state is undefined');
-  }
-
+const constructClient = (clientState: ClientState): ICloudClient => {
   return new ICloudClient(
     clientState.setupUrl,
     clientState.webservices,
@@ -991,11 +1028,12 @@ const requireClient = (client: ICloudClient | undefined): ICloudClient => {
 
 const transitionToNextStateElement = (
   state: PopupState,
-  client: ICloudClient | undefined
+  client: ICloudClient | undefined,
+  signInProps: SignInInstructionsProps
 ): ReactElement => {
   switch (state) {
     case PopupState.SignedOut: {
-      return <SignInInstructions />;
+      return <SignInInstructions {...signInProps} />;
     }
     case PopupState.Authenticated: {
       return <HmeGenerator client={requireClient(client)} />;
@@ -1039,6 +1077,7 @@ const SelectFwdToForm = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [listHmeError, setListHmeError] = useState<string>();
   const [updateFwdToError, setUpdateFwdToError] = useState<string>();
+  const [isUnreachable, setIsUnreachable] = useState(false);
   const [clientState, setClientState, isClientStateLoading] =
     useBrowserStorageState('clientState', undefined);
 
@@ -1046,6 +1085,7 @@ const SelectFwdToForm = () => {
     let isMounted = true;
     const fetchHmeList = async () => {
       setListHmeError(undefined);
+      setIsUnreachable(false);
       setIsFetching(true);
 
       if (clientState?.setupUrl === undefined) {
@@ -1065,22 +1105,27 @@ const SelectFwdToForm = () => {
         setSelectedFwdToEmail(cached.selectedForwardTo);
         setIsFetching(false);
       }
-      const isClientAuthenticated = await client.isAuthenticated();
+      const authState = await client.getAuthState();
       if (!isMounted) return;
 
-      if (!isClientAuthenticated) {
-        if (!cached) {
-          setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-          setIsFetching(false);
-        }
+      if (authState === 'signedOut') {
+        setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
+        setIsFetching(false);
         return;
       }
 
-      const nextClientState = {
-        ...clientState,
-        webservices: client.webservices,
-        ...client.context(),
-      };
+      if (authState === 'unknown') {
+        // Keep showing the cached addresses; only fail without them.
+        if (cached) {
+          setIsUnreachable(true);
+        } else {
+          setListHmeError(ICLOUD_UNREACHABLE_COPY);
+        }
+        setIsFetching(false);
+        return;
+      }
+
+      const nextClientState = toClientState(client, clientState);
       if (
         clientIdentityKey(clientState) !== clientIdentityKey(nextClientState)
       ) {
@@ -1188,6 +1233,7 @@ const SelectFwdToForm = () => {
       >
         Save changes
       </LoadingButton>
+      {isUnreachable && <ErrorMessage>{ICLOUD_UNREACHABLE_COPY}</ErrorMessage>}
       {updateFwdToError && <ErrorMessage>{updateFwdToError}</ErrorMessage>}
     </form>
   );
@@ -1198,6 +1244,7 @@ const AutofillForm = () => {
     'iCloudHmeOptions',
     DEFAULT_STORE.iCloudHmeOptions
   );
+  const normalisedOptions = normaliseOptions(options);
 
   return (
     <form className="p-4">
@@ -1208,13 +1255,13 @@ const AutofillForm = () => {
         <input
           onChange={() =>
             setOptions({
-              ...options,
+              ...normalisedOptions,
               autofill: {
-                contextMenu: !options.autofill.contextMenu,
+                contextMenu: !normalisedOptions.autofill.contextMenu,
               },
             })
           }
-          checked={options.autofill.contextMenu}
+          checked={normalisedOptions.autofill.contextMenu}
           id="checkbox-contextMenu"
           type="checkbox"
           name="checkbox-contextMenu"
@@ -1349,40 +1396,92 @@ const Popup = () => {
     useBrowserStorageState('clientState', undefined);
   const [selectedView, setSelectedView] = useState<PopupView>();
   const client = useIdentityStableClient(clientState);
+  const [isOpening, setIsOpening] = useState(true);
+  const [isChecking, setIsChecking] = useState(false);
+  const [isUnreachable, setIsUnreachable] = useState(false);
+  const [viewKey, setViewKey] = useState(0);
+  // Only the latest session check may update the popup.
+  const latestCheckRef = useRef(0);
+  // The identity of the last stored session that was checked, so that the
+  // popup's own updates to clientState do not trigger another validation.
+  const checkedIdentityRef = useRef<string>();
+  const hasCheckedOnOpenRef = useRef(false);
+
+  // Looks for a signed-in account on Apple's default and China setup
+  // services when no session is stored.
+  const detectSession = useCallback(async (): Promise<void> => {
+    const checkId = ++latestCheckRef.current;
+    setIsChecking(true);
+    try {
+      const { authState, client } = await detectAuthenticatedClient();
+      if (checkId !== latestCheckRef.current) return;
+
+      setIsUnreachable(authState === 'unknown');
+      if (client !== undefined) {
+        const nextClientState = toClientState(client);
+        checkedIdentityRef.current = clientIdentityKey(nextClientState);
+        setClientState(nextClientState);
+        updateContextMenu(true);
+      }
+    } finally {
+      if (checkId === latestCheckRef.current) setIsChecking(false);
+      setIsOpening(false);
+    }
+  }, [setClientState]);
+
+  // Only a confirmed sign-out leaves the signed-in views. When iCloud cannot
+  // be reached, the session and the cached addresses are kept.
+  const validateSession = useCallback(
+    async (storedState: ClientState): Promise<AuthState | undefined> => {
+      const checkId = ++latestCheckRef.current;
+      setIsChecking(true);
+      try {
+        const client = constructClient(storedState);
+        const authState = await client.getAuthState();
+        if (checkId !== latestCheckRef.current) return undefined;
+
+        setIsUnreachable(authState === 'unknown');
+        if (authState === 'signedOut') {
+          checkedIdentityRef.current = undefined;
+          setState(PopupState.SignedOut);
+          setClientState(undefined);
+          performDeauthSideEffects();
+        } else if (authState === 'authenticated') {
+          const nextClientState = toClientState(client, storedState);
+          const nextIdentityKey = clientIdentityKey(nextClientState);
+          if (clientIdentityKey(storedState) !== nextIdentityKey) {
+            checkedIdentityRef.current = nextIdentityKey;
+            setClientState(nextClientState);
+          }
+        }
+        return authState;
+      } finally {
+        if (checkId === latestCheckRef.current) setIsChecking(false);
+      }
+    },
+    [setClientState, setState]
+  );
 
   useEffect(() => {
-    if (isClientStateLoading || clientState?.setupUrl === undefined) return;
+    if (isClientStateLoading || hasCheckedOnOpenRef.current) return;
+    hasCheckedOnOpenRef.current = true;
 
-    let isMounted = true;
-    const validatePersistedSession = async () => {
-      const client = constructClient(clientState);
-      const isAuthenticated = await client.isAuthenticated();
-      if (!isMounted) return;
+    if (clientState === undefined) {
+      detectSession().catch(console.error);
+    } else {
+      setIsOpening(false);
+    }
+  }, [clientState, isClientStateLoading, detectSession]);
 
-      if (!isAuthenticated) {
-        setState(PopupState.SignedOut);
-        setClientState(undefined);
-        performDeauthSideEffects();
-        return;
-      }
+  useEffect(() => {
+    if (isClientStateLoading || clientState === undefined) return;
 
-      const nextClientState = {
-        ...clientState,
-        webservices: client.webservices,
-        ...client.context(),
-      };
-      if (
-        clientIdentityKey(clientState) !== clientIdentityKey(nextClientState)
-      ) {
-        setClientState(nextClientState);
-      }
-    };
+    const identityKey = clientIdentityKey(clientState);
+    if (checkedIdentityRef.current === identityKey) return;
+    checkedIdentityRef.current = identityKey;
 
-    validatePersistedSession().catch(console.error);
-    return () => {
-      isMounted = false;
-    };
-  }, [setState, setClientState, clientState, isClientStateLoading]);
+    validateSession(clientState).catch(console.error);
+  }, [clientState, isClientStateLoading, validateSession]);
 
   useEffect(() => {
     if (state === PopupState.Authenticated) {
@@ -1392,7 +1491,11 @@ const Popup = () => {
     }
   }, [state]);
 
-  if (isStateLoading || isClientStateLoading) {
+  if (
+    isStateLoading ||
+    isClientStateLoading ||
+    (clientState === undefined && isOpening)
+  ) {
     return (
       <div className="flex h-[540px] w-full items-center justify-center bg-background-light p-4 text-text-light dark:bg-background-dark dark:text-text-dark">
         <LoadingIndicator label="Loading popup" />
@@ -1425,14 +1528,40 @@ const Popup = () => {
   };
 
   const onSignOut = () => {
+    // Ignore the result of a session check that is still running.
+    latestCheckRef.current += 1;
+    checkedIdentityRef.current = undefined;
+    setIsChecking(false);
+    setIsUnreachable(false);
     setSelectedView('generator');
     setState(PopupState.SignedOut);
     setClientState(undefined);
   };
 
+  const onRetry = async () => {
+    if (clientState === undefined) return;
+
+    if ((await validateSession(clientState)) === 'authenticated') {
+      // Reload the views whose requests failed while iCloud was unreachable.
+      setViewKey((key) => key + 1);
+    }
+  };
+
+  const signInProps: SignInInstructionsProps = {
+    isChecking,
+    isUnreachable,
+    onCheckAgain: () => {
+      detectSession().catch(console.error);
+    },
+  };
+
   const renderActiveView = () => {
     if (!isAuthenticated) {
-      return transitionToNextStateElement(PopupState.SignedOut, client);
+      return transitionToNextStateElement(
+        PopupState.SignedOut,
+        client,
+        signInProps
+      );
     }
 
     if (activeView === 'settings') {
@@ -1443,7 +1572,8 @@ const Popup = () => {
       activeView === 'generator'
         ? PopupState.Authenticated
         : PopupState.AuthenticatedAndManaging,
-      client
+      client,
+      signInProps
     );
   };
 
@@ -1481,7 +1611,27 @@ const Popup = () => {
           <ThemeSwitch />
         </div>
       </header>
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+      {isAuthenticated && isUnreachable && (
+        <div className="border-b border-line-light dark:border-line-dark px-3 py-2">
+          <ErrorMessage>
+            <div className="flex items-center justify-between gap-2">
+              <span>{ICLOUD_UNREACHABLE_COPY}</span>
+              <FooterButton
+                type="button"
+                label="Retry"
+                icon={faRefresh}
+                className="shrink-0"
+                disabled={isChecking}
+                onClick={onRetry}
+              />
+            </div>
+          </ErrorMessage>
+        </div>
+      )}
+      <main
+        key={viewKey}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+      >
         {renderActiveView()}
       </main>
       {isAuthenticated && (

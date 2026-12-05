@@ -1,22 +1,26 @@
 import browser from 'webextension-polyfill';
-import { isFirefox } from '../../browserUtils';
 import ICloudClient, {
+  AuthState,
   CN_SETUP_URL,
   DEFAULT_SETUP_URL,
+  detectAuthenticatedClient,
+  isTransientError,
   PremiumMailSettings,
 } from '../../iCloudClient';
 import { AutofillData, MessageType, sendMessageToTab } from '../../messages';
 import {
+  ClientState,
   DEFAULT_STORE,
   getBrowserStorageValue,
-  Options,
+  normaliseOptions,
   setBrowserStorageValue,
   Store,
+  toClientState,
 } from '../../storage';
 import {
   AUTOFILL_ERROR_NOTIFICATION_COPY,
   CONTEXT_MENU_ITEM_ID,
-  LOADING_COPY,
+  ICLOUD_UNREACHABLE_COPY,
   NOTIFICATION_MESSAGE_COPY,
   NOTIFICATION_TITLE_COPY,
   SIGNED_IN_CTA_COPY,
@@ -25,35 +29,22 @@ import {
 } from './constants';
 import { clearHmeListCache } from '../../hmeCache';
 
-const constructClient = async (): Promise<ICloudClient> => {
+const clientFromState = (clientState: ClientState): ICloudClient =>
+  new ICloudClient(clientState.setupUrl, clientState.webservices, clientState);
+
+// Validates the stored session or, when there is none, looks for a signed-in
+// account on Apple's default and China setup services.
+const checkSession = async (): Promise<{
+  authState: AuthState;
+  client?: ICloudClient;
+}> => {
   const clientState = await getBrowserStorageValue('clientState');
-
   if (clientState === undefined) {
-    console.debug('constructClient: Using default setupUrl');
-    return new ICloudClient(DEFAULT_SETUP_URL);
+    return detectAuthenticatedClient();
   }
 
-  return new ICloudClient(
-    clientState.setupUrl,
-    clientState.webservices,
-    clientState
-  );
-};
-
-const persistClientState = (client: ICloudClient): void => {
-  setBrowserStorageValue('clientState', {
-    setupUrl: client.setupUrl,
-    webservices: client.webservices,
-    ...client.context(),
-  }).catch(console.debug);
-};
-
-const authenticateClient = async (client: ICloudClient): Promise<boolean> => {
-  const isAuthenticated = await client.isAuthenticated();
-  if (isAuthenticated) {
-    persistClientState(client);
-  }
-  return isAuthenticated;
+  const client = clientFromState(clientState);
+  return { authState: await client.getAuthState(), client };
 };
 
 const notify = (message: string): void => {
@@ -67,82 +58,123 @@ const notify = (message: string): void => {
     .catch(console.debug);
 };
 
-const performDeauthSideEffects = () => {
-  setBrowserStorageValue('popupState', DEFAULT_STORE.popupState).catch(
-    console.debug
-  );
-  setBrowserStorageValue('clientState', DEFAULT_STORE.clientState).catch(
-    console.debug
-  );
-  clearHmeListCache().catch(console.debug);
-
-  browser.contextMenus
-    .update(CONTEXT_MENU_ITEM_ID, {
-      title: SIGNED_OUT_CTA_COPY,
-      enabled: false,
-    })
-    .catch(console.debug);
-};
-
-const performAuthSideEffects = (
-  client: ICloudClient,
-  options: { notification?: boolean } = {}
-) => {
-  const { notification = false } = options;
-
-  persistClientState(client);
-
-  browser.contextMenus
-    .update(CONTEXT_MENU_ITEM_ID, {
-      title: SIGNED_IN_CTA_COPY,
-      enabled: true,
-    })
-    .catch(console.debug);
-
-  notification && notify(NOTIFICATION_MESSAGE_COPY);
-};
-
 // ===== Context menu =====
 
-const setupContextMenu = async () => {
-  const options =
-    (await getBrowserStorageValue('iCloudHmeOptions')) ||
-    DEFAULT_STORE.iCloudHmeOptions;
+// Menu items persist across browser restarts in Chromium and, for Firefox
+// event pages, across browser and extension restarts. The item is therefore
+// only created from runtime.onInstalled; creating it at the top level would
+// repeat on every wake of the background script.
+let contextMenuReady: Promise<void> = Promise.resolve();
 
-  browser.contextMenus.create(
-    {
-      id: CONTEXT_MENU_ITEM_ID,
-      title: LOADING_COPY,
-      contexts: ['editable'],
-      enabled: false,
-      visible: options.autofill.contextMenu,
-    },
-    async () => {
-      const client = await constructClient();
-      const isAuthenticated = await authenticateClient(client);
-      if (isAuthenticated) {
-        performAuthSideEffects(client);
-      } else {
-        performDeauthSideEffects();
-      }
+const createContextMenu = (): Promise<void> => {
+  contextMenuReady = (async () => {
+    // Firefox for Android has no context menus.
+    if (!browser.contextMenus) {
+      return;
     }
-  );
+
+    const [options, clientState] = await Promise.all([
+      getBrowserStorageValue('iCloudHmeOptions'),
+      getBrowserStorageValue('clientState'),
+    ]);
+    const isSignedIn = clientState !== undefined;
+
+    await browser.contextMenus.removeAll();
+    await new Promise<void>((resolve) => {
+      browser.contextMenus.create(
+        {
+          id: CONTEXT_MENU_ITEM_ID,
+          title: isSignedIn ? SIGNED_IN_CTA_COPY : SIGNED_OUT_CTA_COPY,
+          contexts: ['editable'],
+          enabled: isSignedIn,
+          visible: normaliseOptions(options).autofill.contextMenu,
+        },
+        () => {
+          const error = browser.runtime.lastError;
+          if (error) {
+            console.debug('Failed to create the context menu item', error);
+          }
+          resolve();
+        }
+      );
+    });
+  })().catch(console.debug);
+
+  return contextMenuReady;
 };
 
-// At any given time, there should be 1 created context menu item. We want to prevent
-// the creation of multiple items that serve the same purpose (i.e. the context menu having multiple
-// "Generate and reserve Hide My Email address" rows). We also want to prevent the lack of creation of one.
-// Chromium persists the context menu state across browser restarts. Hence in Chromium, the context menu item is
-// created once in the lifecycle of the extenstion's installation.
-// On Firefox though, the context menu state is not persisted across browser restarts, meaning that the menu item
-// will disappear once the user exits their browser session. For this reason, on Firefox, we create the context
-// menu item each time the background script is loaded.
-browser.runtime.onInstalled.addListener(setupContextMenu);
+const updateContextMenu = async (
+  properties: browser.Menus.UpdateUpdatePropertiesType
+): Promise<void> => {
+  if (!browser.contextMenus) {
+    return;
+  }
 
-type OptionsStorageChange = {
-  [K in keyof browser.Storage.StorageChange]: browser.Storage.StorageChange[K] extends unknown
-    ? Options
-    : browser.Storage.StorageChange[K];
+  await contextMenuReady;
+  await browser.contextMenus
+    .update(CONTEXT_MENU_ITEM_ID, properties)
+    .catch(console.debug);
+};
+
+// ===== Authentication state =====
+
+const performDeauthSideEffects = async (): Promise<void> => {
+  await Promise.all([
+    setBrowserStorageValue('popupState', DEFAULT_STORE.popupState).catch(
+      console.debug
+    ),
+    setBrowserStorageValue('clientState', DEFAULT_STORE.clientState).catch(
+      console.debug
+    ),
+    clearHmeListCache().catch(console.debug),
+    updateContextMenu({ title: SIGNED_OUT_CTA_COPY, enabled: false }),
+  ]);
+};
+
+// Stores a validated session and enables the context menu. With
+// `notifyIfNewSession`, the "ready to use" notification is shown only when no
+// session was stored before, so repeated sign-ins and updates stay silent.
+const performAuthSideEffects = async (
+  client: ICloudClient,
+  options: { notifyIfNewSession?: boolean } = {}
+): Promise<void> => {
+  const { notifyIfNewSession = false } = options;
+
+  const previous = await getBrowserStorageValue('clientState');
+  await setBrowserStorageValue('clientState', toClientState(client, previous));
+  await updateContextMenu({ title: SIGNED_IN_CTA_COPY, enabled: true });
+
+  if (notifyIfNewSession && previous === undefined) {
+    notify(NOTIFICATION_MESSAGE_COPY);
+  }
+};
+
+// Brings the stored session and the context menu in line with iCloud. When
+// iCloud cannot be reached nothing changes, so a network problem never signs
+// the user out.
+const syncAuthState = async (
+  options: { notifyIfNewSession?: boolean } = {}
+): Promise<AuthState> => {
+  const { authState, client } = await checkSession();
+
+  if (authState === 'authenticated' && client !== undefined) {
+    await performAuthSideEffects(client, options);
+  } else if (authState === 'signedOut') {
+    await performDeauthSideEffects();
+  }
+
+  return authState;
+};
+
+// Called after the user signs in on icloud.com through `setupUrl`. Only a
+// confirmed session is stored; a failed check leaves the current state as is.
+const syncSignIn = async (
+  setupUrl: ICloudClient['setupUrl']
+): Promise<void> => {
+  const client = new ICloudClient(setupUrl);
+  if ((await client.getAuthState()) === 'authenticated') {
+    await performAuthSideEffects(client, { notifyIfNewSession: true });
+  }
 };
 
 // The following callback detects changes in the autofill config of the user
@@ -155,23 +187,24 @@ browser.storage.onChanged.addListener((changes, namespace) => {
     return;
   }
 
-  const { oldValue, newValue } = iCloudHmeOptions as OptionsStorageChange;
+  const wasVisible = normaliseOptions(iCloudHmeOptions.oldValue).autofill
+    .contextMenu;
+  const isVisible = normaliseOptions(iCloudHmeOptions.newValue).autofill
+    .contextMenu;
 
-  if (oldValue?.autofill.contextMenu === newValue?.autofill.contextMenu) {
+  if (wasVisible === isVisible) {
     // No change has been made to the context menu autofilling config.
-    // There is no need to create or remove a context menu item.
     return;
   }
 
-  browser.contextMenus
-    .update(CONTEXT_MENU_ITEM_ID, {
-      visible: newValue?.autofill.contextMenu,
-    })
-    .catch(console.debug);
+  updateContextMenu({ visible: isVisible }).catch(console.debug);
 });
 
 // Upon clicking on the context menu item, we generate an email, reserve it, and emit it back to the content script
-browser.contextMenus.onClicked.addListener(async (info, tab) => {
+const onContextMenuClicked = async (
+  info: browser.Menus.OnClickData,
+  tab: browser.Tabs.Tab | undefined
+) => {
   if (info.menuItemId !== CONTEXT_MENU_ITEM_ID) {
     return;
   }
@@ -195,27 +228,41 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
     const serializedUrl = info.pageUrl || tab?.url;
     const hostname = serializedUrl ? new URL(serializedUrl).hostname : '';
 
-    const client = await constructClient();
-    const isClientAuthenticated = await authenticateClient(client);
+    const { authState, client } = await checkSession();
 
-    if (!isClientAuthenticated) {
-      performDeauthSideEffects();
+    if (authState === 'signedOut') {
+      await performDeauthSideEffects();
       await reportFailure(SIGNED_OUT_NOTIFICATION_COPY);
       return;
     }
+
+    if (authState !== 'authenticated' || client === undefined) {
+      await reportFailure(ICLOUD_UNREACHABLE_COPY);
+      return;
+    }
+
+    await performAuthSideEffects(client).catch(console.debug);
 
     const pms = new PremiumMailSettings(client);
     hme = await pms.generateHme();
     await pms.reserveHme(hme, hostname);
   } catch (e) {
     console.error('Failed to generate and reserve a Hide My Email address', e);
-    await reportFailure(AUTOFILL_ERROR_NOTIFICATION_COPY);
+    await reportFailure(
+      isTransientError(e)
+        ? ICLOUD_UNREACHABLE_COPY
+        : AUTOFILL_ERROR_NOTIFICATION_COPY
+    );
     return;
   }
 
   // Send the generated email to the same input
   await sendAutofillMessage({ data: hme });
-});
+};
+
+if (browser.contextMenus) {
+  browser.contextMenus.onClicked.addListener(onContextMenuClicked);
+}
 
 // ===== Non-blocking webrequest listeners (used for syncing the authentication state of the user) =====
 
@@ -231,11 +278,7 @@ browser.webRequest.onResponseStarted.addListener(
     }
 
     const setupUrl = url.split('/accountLogin')[0] as ICloudClient['setupUrl'];
-    const client = new ICloudClient(setupUrl);
-    const isAuthenticated = await authenticateClient(client);
-    if (isAuthenticated) {
-      performAuthSideEffects(client, { notification: true });
-    }
+    await syncSignIn(setupUrl);
   },
   {
     urls: [
@@ -256,7 +299,7 @@ browser.webRequest.onResponseStarted.addListener(
       return;
     }
 
-    performDeauthSideEffects();
+    await performDeauthSideEffects();
   },
   {
     urls: [`${DEFAULT_SETUP_URL}/logout*`, `${CN_SETUP_URL}/logout*`],
@@ -264,24 +307,31 @@ browser.webRequest.onResponseStarted.addListener(
   []
 );
 
-// ===== Post installation hooks =====
+// ===== Lifecycle hooks =====
 
-// Sync the extension with the authentication state of the browser.
-// If the user is already authenticated, they should not need to
-// log out and log back in in order to get the extension working.
+// Create the context menu item and, on install and update, sync the extension
+// with the authentication state of the browser. If the user is already
+// authenticated, they should not need to log out and log back in in order to
+// get the extension working. Browser and shared-module updates only need the
+// menu item; the session is checked by runtime.onStartup.
 browser.runtime.onInstalled.addListener(
   async (details: browser.Runtime.OnInstalledDetailsType) => {
-    if (['install', 'update'].includes(details.reason)) {
-      const client = await constructClient();
-      const isAuthenticated = await authenticateClient(client);
-      if (isAuthenticated) {
-        performAuthSideEffects(client, { notification: true });
-      } else {
-        performDeauthSideEffects();
-      }
+    await createContextMenu();
+
+    if (details.reason === 'install' || details.reason === 'update') {
+      await syncAuthState({
+        notifyIfNewSession: details.reason === 'install',
+      }).catch(console.debug);
     }
   }
 );
+
+// Re-check the session when the browser starts, so that sign-ins and
+// sign-outs that happened while it was closed, or a session that could not be
+// confirmed earlier because iCloud was unreachable, are picked up.
+browser.runtime.onStartup.addListener(() => {
+  syncAuthState().catch(console.debug);
+});
 
 // Present the user with a getting-started guide.
 browser.runtime.onInstalled.addListener(
@@ -313,8 +363,3 @@ browser.runtime.onInstalled.addListener(
     }
   }
 );
-
-// On Firefox the context menu state is not persisted across browser restarts, meaning that the menu item
-// will disappear once the user quits their browser. Hence on Firefox, we create the context
-// menu item each time the background script is loaded.
-isFirefox && setupContextMenu();
