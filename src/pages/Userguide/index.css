@@ -10,13 +10,17 @@ body,
   background: #09090b;
   color: #f4f4f5;
   color-scheme: dark;
-  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI',
-    sans-serif;
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui,
+    'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* theme-init.js sets the theme class on <html> first, and on <body> and
+   #app-container once they exist. */
 html.dark,
+html.dark body,
+html.dark #app-container,
 body.dark,
 #app-container.dark {
   background: #09090b;
@@ -25,6 +29,8 @@ body.dark,
 }
 
 html.light,
+html.light body,
+html.light #app-container,
 body.light,
 #app-container.light {
   background: #f4f4f5;
@@ -32,14 +38,16 @@ body.light,
   color-scheme: light;
 }
 
-button {
+button,
+a {
   transition-property: transform, color, background-color, border-color,
-    box-shadow, opacity;
+    outline-color, box-shadow, opacity;
   transition-duration: 150ms;
   transition-timing-function: ease-out;
 }
 
-button:not(:disabled):active {
+/* Only compact controls shrink when pressed. */
+.press-scale:active:not(:disabled):not([aria-disabled='true']) {
   transform: scale(0.96);
 }
 
@@ -48,7 +56,9 @@ button:not(:disabled):active {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  button {
-    transition-duration: 0ms;
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0ms !important;
   }
 }

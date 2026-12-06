@@ -6,12 +6,15 @@
   --popup-selected-bg: #eff6ff;
   --popup-selected-fg: #2563eb;
   --popup-selected-border: #93c5fd;
-  --popup-hover-bg: #fafafa;
+  --popup-hover-bg: #f4f4f5;
+  --popup-divider: #e4e4e7;
   --popup-control-bg: #ffffff;
-  --popup-control-border: #a1a1aa;
-  --popup-focus-ring: rgba(37, 99, 235, 0.42);
+  --popup-control-border: #71717a;
+  --popup-focus-ring: #2563eb;
 }
 
+/* The popup is 540px tall. At browser zoom levels where that exceeds the
+   browser's maximum popup height, the page scrolls instead of being cut off. */
 html,
 body {
   width: 450px;
@@ -21,17 +24,29 @@ body {
   min-width: 450px;
   min-height: 0;
   margin: 0;
-  overflow: hidden;
   background: #09090b;
   color: #f4f4f5;
   color-scheme: dark;
-  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI',
-    sans-serif;
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui,
+    'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
+html {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+body {
+  overflow: hidden;
+}
+
+/* theme-init.js sets the theme class on <html> first, and on <body> and
+   #app-container once they exist. */
 html.dark,
+html.dark body,
+html.dark #app-container,
 body.dark,
 #app-container.dark {
   background: #09090b;
@@ -40,10 +55,11 @@ body.dark,
   --popup-selected-bg: #172554;
   --popup-selected-fg: #60a5fa;
   --popup-selected-border: #1e40af;
-  --popup-hover-bg: #18181b;
+  --popup-hover-bg: #27272a;
+  --popup-divider: #2a2a2e;
   --popup-control-bg: #141416;
-  --popup-control-border: #3f3f46;
-  --popup-focus-ring: rgba(96, 165, 250, 0.5);
+  --popup-control-border: #71717a;
+  --popup-focus-ring: #60a5fa;
 }
 
 #app-container {
@@ -57,6 +73,8 @@ body.dark,
 }
 
 html.light,
+html.light body,
+html.light #app-container,
 body.light,
 #app-container.light {
   background: #f4f4f5;
@@ -64,21 +82,25 @@ body.light,
   color-scheme: light;
 }
 
+/* Drawn in the text colour, so that it is visible on any button. */
 .popup-loader {
+  position: relative;
   display: inline-block;
   width: 20px;
   height: 20px;
-  border: 2px solid rgba(37, 99, 235, 0.24);
-  border-top-color: #2563eb;
+  border: 2px solid transparent;
+  border-top-color: currentColor;
   border-radius: 9999px;
   animation: popup-loader-spin 700ms linear infinite;
 }
 
-html.dark .popup-loader,
-body.dark .popup-loader,
-#app-container.dark .popup-loader {
-  border-color: rgba(96, 165, 250, 0.24);
-  border-top-color: #60a5fa;
+.popup-loader::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border: 2px solid currentColor;
+  border-radius: inherit;
+  opacity: 0.3;
 }
 
 @keyframes popup-loader-spin {
@@ -87,14 +109,17 @@ body.dark .popup-loader,
   }
 }
 
-button {
+button,
+.popup-option {
   transition-property: transform, color, background-color, border-color,
     box-shadow, opacity;
   transition-duration: 150ms;
   transition-timing-function: ease-out;
 }
 
-button:not(:disabled):active {
+/* Only compact controls shrink when pressed; full-width rows and buttons
+   would move too much. */
+.press-scale:active:not(:disabled):not([aria-disabled='true']) {
   transform: scale(0.96);
 }
 
@@ -102,18 +127,10 @@ button:disabled {
   cursor: not-allowed;
 }
 
-.popup-nav button {
-  background: transparent;
-}
-
 .popup-nav button[aria-current='page'] {
   background: var(--popup-selected-bg);
   color: var(--popup-selected-fg);
   box-shadow: inset 0 0 0 1px var(--popup-selected-border);
-}
-
-.popup-nav button:not([aria-current='page']):hover {
-  background: var(--popup-hover-bg);
 }
 
 .popup-settings-card {
@@ -133,43 +150,25 @@ body.dark .popup-settings-card,
 .popup-option {
   border: 1px solid transparent;
   background: transparent;
-  transition-property: background-color, border-color, color;
-  transition-duration: 150ms;
-  transition-timing-function: ease-out;
 }
 
-.popup-option:hover {
+.popup-option + .popup-option {
+  border-top-color: var(--popup-divider);
+}
+
+.popup-option:not(.popup-option-selected):hover {
   background: var(--popup-hover-bg);
 }
 
-.popup-option-selected {
+.popup-option.popup-option-selected {
   border-color: var(--popup-selected-border);
   background: var(--popup-selected-bg);
   color: var(--popup-selected-fg);
 }
 
-.popup-signout-button {
-  background-color: transparent;
-  color: #fca5a5;
-}
-
-.popup-signout-button:hover {
-  background-color: #3f1015;
-  color: #fecaca;
-}
-
-html.light .popup-signout-button,
-body.light .popup-signout-button,
-#app-container.light .popup-signout-button {
-  background-color: transparent;
-  color: #dc2626;
-}
-
-html.light .popup-signout-button:hover,
-body.light .popup-signout-button:hover,
-#app-container.light .popup-signout-button:hover {
-  background-color: #fef2f2;
-  color: #b91c1c;
+/* The selected option's border replaces the divider below it. */
+.popup-option-selected + .popup-option {
+  border-top-color: transparent;
 }
 
 .popup-choice-control {
@@ -182,9 +181,6 @@ body.light .popup-signout-button:hover,
   background: var(--popup-control-bg);
   color: var(--popup-selected-fg);
   cursor: pointer;
-  transition-property: background-color, border-color, box-shadow;
-  transition-duration: 150ms;
-  transition-timing-function: ease-out;
 }
 
 .popup-choice-control[type='radio'] {
@@ -220,16 +216,28 @@ body.light .popup-signout-button:hover,
   opacity: 0.55;
 }
 
+/* Custom borders, backgrounds and shadows are not shown in forced colours
+   mode, so the native controls are used there. */
+@media (forced-colors: active) {
+  .popup-choice-control {
+    appearance: auto;
+    background-image: none;
+    box-shadow: none;
+  }
+}
+
 ::selection {
   background: rgba(113, 113, 122, 0.35);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  button {
-    transition-duration: 0ms;
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0ms !important;
   }
 
   .popup-loader {
-    animation-duration: 0ms;
+    animation-duration: 2s;
   }
 }

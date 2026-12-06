@@ -1,6 +1,55 @@
 import { v4 as uuidv4 } from 'uuid';
+import { ensureHeaderRules } from './headerRules';
 
-export class UnsuccessfulRequestError extends Error {}
+// Class names are mangled by the production minifier, so every error class
+// sets its `name` explicitly instead of relying on `new.target.name`.
+export class ICloudError extends Error {
+  name = 'ICloudError';
+}
+
+// A failed request. Messages never contain the URL, which carries the dsid
+// and clientId.
+export class ICloudRequestError extends ICloudError {
+  name = 'ICloudRequestError';
+}
+
+export class UnsuccessfulRequestError extends ICloudRequestError {
+  name = 'UnsuccessfulRequestError';
+
+  constructor(readonly status: number) {
+    super(`iCloud request failed (HTTP ${status})`);
+  }
+}
+
+export class RequestTimeoutError extends ICloudRequestError {
+  name = 'RequestTimeoutError';
+}
+
+export class AuthenticationError extends ICloudError {
+  name = 'AuthenticationError';
+}
+
+// A Hide My Email request that iCloud refused or answered unexpectedly.
+export class HmeError extends ICloudError {
+  name = 'HmeError';
+}
+
+// 403 is left out: it is likely what iCloud answers if the header rules fail.
+const AUTH_ERROR_STATUSES = [401, 421, 450];
+
+export const isAuthError = (e: unknown): boolean =>
+  e instanceof AuthenticationError ||
+  (e instanceof UnsuccessfulRequestError &&
+    AUTH_ERROR_STATUSES.includes(e.status));
+
+// Network failures, timeouts and unreadable replies, and HTTP errors that a
+// retry may fix.
+export const isTransientError = (e: unknown): boolean =>
+  e instanceof UnsuccessfulRequestError
+    ? e.status === 408 || e.status === 429 || e.status >= 500
+    : e instanceof ICloudRequestError;
+
+export type AuthState = 'authenticated' | 'signedOut' | 'unknown';
 
 type ServiceName = 'premiummailsettings';
 
@@ -25,6 +74,10 @@ export const CN_SETUP_URL = 'https://setup.icloud.com.cn/setup/ws/1';
 export const CLIENT_BUILD_NUMBER = '2628Build19';
 export const CLIENT_MASTERING_NUMBER = '2628Build19';
 
+const REQUEST_TIMEOUT_MS = 20000;
+
+type SetupUrl = typeof DEFAULT_SETUP_URL | typeof CN_SETUP_URL;
+
 type SetupValidationResponse = {
   webservices?: Webservices;
   dsInfo?: {
@@ -37,22 +90,54 @@ type SetupValidationResponse = {
   };
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isSetupUrl = (value: unknown): value is SetupUrl =>
+  value === DEFAULT_SETUP_URL || value === CN_SETUP_URL;
+
+const isTrustedWebserviceUrl = (url: string): boolean => {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return protocol === 'https:' && /\.icloud\.com(\.cn)?$/.test(hostname);
+  } catch {
+    return false;
+  }
+};
+
 class ICloudClient {
+  public readonly setupUrl: SetupUrl;
   public readonly clientId: string;
   public dsid?: string;
+  public webservices?: Webservices;
+
+  private pendingValidation?: Promise<void>;
 
   constructor(
-    readonly setupUrl: typeof DEFAULT_SETUP_URL | typeof CN_SETUP_URL,
-    public webservices?: Webservices,
+    setupUrl: SetupUrl,
+    webservices?: Webservices,
     clientIdOrContext: string | ICloudClientContext = uuidv4(),
     dsid?: string
   ) {
-    if (typeof clientIdOrContext === 'string') {
-      this.clientId = clientIdOrContext;
-      this.dsid = dsid;
+    const context =
+      typeof clientIdOrContext === 'string'
+        ? { clientId: clientIdOrContext, dsid }
+        : clientIdOrContext;
+
+    this.clientId =
+      typeof context.clientId === 'string' && context.clientId !== ''
+        ? context.clientId
+        : uuidv4();
+
+    if (isSetupUrl(setupUrl)) {
+      this.setupUrl = setupUrl;
+      this.webservices = webservices;
+      this.dsid = typeof context.dsid === 'string' ? context.dsid : undefined;
     } else {
-      this.clientId = clientIdOrContext.clientId || uuidv4();
-      this.dsid = clientIdOrContext.dsid;
+      // State restored from storage may be corrupt. Fall back to Apple's
+      // default setup service and drop the account context that came with
+      // it, so the next request revalidates instead of reusing it.
+      this.setupUrl = DEFAULT_SETUP_URL;
     }
   }
 
@@ -77,36 +162,73 @@ class ICloudClient {
       ...headers,
     };
 
-    const response = await fetch(url, {
-      method,
-      headers: requestHeaders,
-      body: data !== undefined ? JSON.stringify(data) : undefined,
-      credentials: 'include',
-    });
+    // iCloud rejects requests without the headers these rules set.
+    await ensureHeaderRules();
 
-    if (!response.ok) {
-      throw new UnsuccessfulRequestError(
-        `Request to ${method} ${url} failed with status code ${response.status}`
-      );
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const { signal } = controller;
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers: requestHeaders,
+        body: data !== undefined ? JSON.stringify(data) : undefined,
+        credentials: 'include',
+        signal,
+      });
+    } catch {
+      throw signal.aborted
+        ? new RequestTimeoutError('iCloud did not respond in time')
+        : new ICloudRequestError('Could not connect to iCloud');
     }
 
-    return await response.json();
+    if (!response.ok) {
+      throw new UnsuccessfulRequestError(response.status);
+    }
+
+    // Rejects non-JSON replies, such as captive portal pages.
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!isRecord(body)) {
+      throw signal.aborted
+        ? new RequestTimeoutError('iCloud did not respond in time')
+        : new ICloudRequestError('iCloud returned an unexpected response');
+    }
+
+    return body;
   }
 
   public webserviceUrl(serviceName: ServiceName): string {
-    const webservice = this.webservices?.[serviceName];
-    if (webservice === undefined) {
-      throw new Error('webservices have not been initialised');
+    const url = this.webservices?.[serviceName]?.url;
+    if (url === undefined) {
+      throw new ICloudError('webservices have not been initialised');
     }
-    return webservice.url;
+    if (!isTrustedWebserviceUrl(url)) {
+      throw new ICloudError(
+        'Refusing to contact an untrusted iCloud service address'
+      );
+    }
+    return url;
   }
 
-  public async isAuthenticated(): Promise<boolean> {
+  /**
+   * Validates the session. Only an explicit rejection by iCloud counts as
+   * signed out; network failures, timeouts, server errors and unexpected
+   * responses (such as captive portals) leave the state unknown.
+   */
+  public async getAuthState(): Promise<AuthState> {
     try {
       await this.validateToken();
-      return true;
-    } catch {
-      return false;
+      return 'authenticated';
+    } catch (e) {
+      if (isAuthError(e)) {
+        return 'signedOut';
+      }
+      if (!isTransientError(e)) {
+        console.debug('Could not determine the iCloud session state', e);
+      }
+      return 'unknown';
     }
   }
 
@@ -117,17 +239,20 @@ class ICloudClient {
     )) as SetupValidationResponse;
 
     if (response.success === false) {
-      throw new UnsuccessfulRequestError(
+      throw new AuthenticationError(
         response.error?.errorMessage || 'iCloud authentication failed'
       );
     }
 
-    if (response.webservices) {
+    if (isRecord(response.webservices)) {
       this.webservices = response.webservices;
     }
 
     const discoveredDsid = response.dsInfo?.dsid ?? response.dsid;
-    if (discoveredDsid !== undefined && discoveredDsid !== null) {
+    if (
+      typeof discoveredDsid === 'string' ||
+      typeof discoveredDsid === 'number'
+    ) {
       this.dsid = String(discoveredDsid);
     }
   }
@@ -135,18 +260,16 @@ class ICloudClient {
   /**
    * Refreshes the setup session when a client was restored from older
    * extension storage and is missing the account context required by HME.
+   * Concurrent callers share a single in-flight validation.
    */
   public async ensureHmeContext(): Promise<void> {
     if (this.webservices === undefined || this.dsid === undefined) {
-      await this.validateToken();
-    }
-
-    if (this.webservices === undefined) {
-      throw new Error('webservices have not been initialised');
-    }
-
-    if (this.dsid === undefined) {
-      throw new Error('iCloud DSID has not been initialised');
+      if (this.pendingValidation === undefined) {
+        this.pendingValidation = this.validateToken().finally(() => {
+          this.pendingValidation = undefined;
+        });
+      }
+      await this.pendingValidation;
     }
   }
 
@@ -159,7 +282,7 @@ class ICloudClient {
     );
     const { dsid } = this;
     if (dsid === undefined) {
-      throw new Error('iCloud DSID has not been initialised');
+      throw new ICloudError('iCloud account context has not been initialised');
     }
     const endpoint = path.replace(/^\/+/, '');
     const url = new URL(`${serviceUrl}/${version}/${endpoint}`);
@@ -185,6 +308,31 @@ class ICloudClient {
   }
 }
 
+/**
+ * Looks for a signed-in iCloud session when no client state is stored. Apple's
+ * default and China setup services are checked in parallel, so a slow network
+ * costs one timeout, and a session on the default service takes precedence.
+ * The state is 'unknown' when no session was found but a service could not be
+ * reached.
+ */
+export const detectAuthenticatedClient = async (): Promise<{
+  authState: AuthState;
+  client?: ICloudClient;
+}> => {
+  const clients = ([DEFAULT_SETUP_URL, CN_SETUP_URL] as const).map(
+    (setupUrl) => new ICloudClient(setupUrl)
+  );
+  const states = await Promise.all(
+    clients.map((client) => client.getAuthState())
+  );
+
+  const index = states.indexOf('authenticated');
+  if (index !== -1) {
+    return { authState: 'authenticated', client: clients[index] };
+  }
+  return { authState: states.includes('unknown') ? 'unknown' : 'signedOut' };
+};
+
 export type HmeEmail = {
   origin: 'ON_DEMAND' | 'SAFARI';
   anonymousId: string;
@@ -196,7 +344,6 @@ export type HmeEmail = {
   note: string;
   createTimestamp: number;
   recipientMailId: string;
-  inputElementXPath?: string;
 };
 
 type RawHmeEmail = Omit<HmeEmail, 'forwardToEmail'> & {
@@ -215,7 +362,7 @@ type RawListHmeResult = Omit<ListHmeResult, 'hmeEmails'> & {
 
 type PremiumMailSettingsResponse<T = unknown> = {
   success: boolean;
-  result: T;
+  result?: T;
   error?: {
     errorMessage?: string;
   };
@@ -234,15 +381,8 @@ const normaliseHmeEmail = (
   forwardToEmail: hmeEmail.forwardToEmail ?? selectedForwardTo ?? '',
 });
 
-export class ListHmeException extends Error {}
-export class GetHmeException extends Error {}
-export class GenerateHmeException extends Error {}
-export class ReserveHmeException extends Error {}
-export class UpdateHmeMetadataException extends Error {}
-export class DeactivateHmeException extends Error {}
-export class ReactivateHmeException extends Error {}
-export class DeleteHmeException extends Error {}
-export class UpdateFwdToHmeException extends Error {}
+// The note saved with an address when no note is given.
+export const DEFAULT_HME_NOTE = 'Generated with Apple Hide My Email extension';
 
 export class PremiumMailSettings {
   constructor(readonly client: ICloudClient) {}
@@ -254,15 +394,24 @@ export class PremiumMailSettings {
     )) as PremiumMailSettingsResponse<RawListHmeResult>;
 
     if (!response.success) {
-      throw new ListHmeException(
+      throw new HmeError(
         responseError(response, 'Failed to list HME addresses')
       );
     }
 
+    const { result } = response;
+    if (
+      !isRecord(result) ||
+      !Array.isArray(result.hmeEmails) ||
+      !result.hmeEmails.every(isRecord)
+    ) {
+      throw new HmeError('iCloud returned an unexpected list of HME addresses');
+    }
+
     return {
-      ...response.result,
-      hmeEmails: response.result.hmeEmails.map((hmeEmail) =>
-        normaliseHmeEmail(hmeEmail, response.result.selectedForwardTo)
+      ...result,
+      hmeEmails: result.hmeEmails.map((hmeEmail) =>
+        normaliseHmeEmail(hmeEmail, result.selectedForwardTo)
       ),
     };
   }
@@ -272,35 +421,42 @@ export class PremiumMailSettings {
       'POST',
       await this.client.hmeUrl('v1', 'hme/generate'),
       { data: { langCode: 'en-us' } }
-    )) as PremiumMailSettingsResponse<{ hme: string }>;
+    )) as PremiumMailSettingsResponse<{ hme?: unknown }>;
 
     if (!response.success) {
-      throw new GenerateHmeException(
-        responseError(response, 'Failed to generate HME')
-      );
+      throw new HmeError(responseError(response, 'Failed to generate HME'));
     }
 
-    return response.result.hme;
+    const hme = response.result?.hme;
+    if (typeof hme !== 'string' || hme.trim() === '') {
+      throw new HmeError('iCloud did not return an HME address');
+    }
+
+    return hme;
   }
 
+  // Without a note, DEFAULT_HME_NOTE is saved; an empty note saves none.
   async reserveHme(
     hme: string,
     label: string,
-    note: string | undefined = 'Generated with Apple Hide My Email by Axvant'
+    note: string = DEFAULT_HME_NOTE
   ): Promise<HmeEmail> {
     const response = (await this.client.request(
       'POST',
       await this.client.hmeUrl('v1', 'hme/reserve'),
       { data: { hme, label, note } }
-    )) as PremiumMailSettingsResponse<{ hme: RawHmeEmail }>;
+    )) as PremiumMailSettingsResponse<{ hme?: RawHmeEmail }>;
 
     if (!response.success) {
-      throw new ReserveHmeException(
-        responseError(response, 'Failed to reserve HME')
-      );
+      throw new HmeError(responseError(response, 'Failed to reserve HME'));
     }
 
-    return normaliseHmeEmail(response.result.hme);
+    const reserved = response.result?.hme;
+    if (!isRecord(reserved)) {
+      throw new HmeError('iCloud returned an unexpected reserved HME address');
+    }
+
+    return normaliseHmeEmail(reserved);
   }
 
   async getHme(anonymousId: string): Promise<HmeEmail> {
@@ -308,15 +464,18 @@ export class PremiumMailSettings {
       'POST',
       await this.client.hmeUrl('v2', 'hme/get'),
       { data: { anonymousId } }
-    )) as PremiumMailSettingsResponse<{ hme: RawHmeEmail }>;
+    )) as PremiumMailSettingsResponse<{ hme?: RawHmeEmail }>;
 
     if (!response.success) {
-      throw new GetHmeException(
-        responseError(response, 'Failed to get HME address')
-      );
+      throw new HmeError(responseError(response, 'Failed to get HME address'));
     }
 
-    return normaliseHmeEmail(response.result.hme);
+    const hmeEmail = response.result?.hme;
+    if (!isRecord(hmeEmail)) {
+      throw new HmeError('iCloud returned an unexpected HME address');
+    }
+
+    return normaliseHmeEmail(hmeEmail);
   }
 
   async updateHmeMetadata(
@@ -331,7 +490,9 @@ export class PremiumMailSettings {
     )) as PremiumMailSettingsResponse;
 
     if (!response.success) {
-      throw new UpdateHmeMetadataException('Failed to update HME metadata');
+      throw new HmeError(
+        responseError(response, 'Failed to update HME metadata')
+      );
     }
   }
 
@@ -343,7 +504,7 @@ export class PremiumMailSettings {
     )) as PremiumMailSettingsResponse;
 
     if (!response.success) {
-      throw new DeactivateHmeException('Failed to deactivate HME');
+      throw new HmeError(responseError(response, 'Failed to deactivate HME'));
     }
   }
 
@@ -355,7 +516,7 @@ export class PremiumMailSettings {
     )) as PremiumMailSettingsResponse;
 
     if (!response.success) {
-      throw new ReactivateHmeException('Failed to reactivate HME');
+      throw new HmeError(responseError(response, 'Failed to reactivate HME'));
     }
   }
 
@@ -367,7 +528,7 @@ export class PremiumMailSettings {
     )) as PremiumMailSettingsResponse;
 
     if (!response.success) {
-      throw new DeleteHmeException('Failed to delete HME');
+      throw new HmeError(responseError(response, 'Failed to delete HME'));
     }
   }
 
@@ -379,8 +540,8 @@ export class PremiumMailSettings {
     )) as PremiumMailSettingsResponse;
 
     if (!response.success) {
-      throw new UpdateFwdToHmeException(
-        'Failed to update the Forward To email.'
+      throw new HmeError(
+        responseError(response, 'Failed to update the Forward To email.')
       );
     }
   }

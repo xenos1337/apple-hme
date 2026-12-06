@@ -30,7 +30,8 @@ module.exports = {
           dark: '#F4F4F5',
         },
         muted: {
-          light: '#71717A',
+          // 5.4:1 on background.light and 6:1 on white.
+          light: '#63636B',
           dark: '#A1A1AA',
         },
         line: {

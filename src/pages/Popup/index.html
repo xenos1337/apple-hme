@@ -15,21 +15,16 @@
       }
 
       html.light,
-      body.light,
-      #app-container.light {
+      html.light body,
+      html.light #app-container {
         background: #f4f4f5;
       }
-
-      html.dark,
-      body.dark,
-      #app-container.dark {
-        background: #09090b;
-      }
     </style>
+    <!-- Applies the saved theme before the page is first painted. -->
+    <script src="theme-init.js"></script>
   </head>
 
   <body>
     <div id="app-container"></div>
-    <script src="theme-init.js"></script>
   </body>
 </html>

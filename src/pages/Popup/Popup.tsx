@@ -2,17 +2,20 @@ import { faFirefoxBrowser } from '@fortawesome/free-brands-svg-icons';
 import {
   faBan,
   faCheck,
+  faChevronDown,
   faClipboard,
   faCog,
   faExternalLink,
   faInfoCircle,
   faList,
+  faPenToSquare,
   faPlus,
   faQuestionCircle,
   faRefresh,
   faSearch,
   faSignOut,
   faTrashAlt,
+  faUnlock,
   IconDefinition,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
@@ -21,49 +24,81 @@ import React, {
   DetailedHTMLProps,
   ReactElement,
   ReactNode,
+  useCallback,
   useEffect,
+  useId,
+  useMemo,
+  useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
+  buttonClassName,
   ErrorMessage,
+  FOCUS_RING_CLASS_NAME,
+  ICON_BUTTON_CLASS_NAME,
+  INSET_FOCUS_RING_CLASS_NAME,
   Link,
   LoadingButton,
   LoadingIndicator,
+  TEXT_INPUT_CLASS_NAME,
   ThemeSwitch,
   TitledComponent,
 } from '../../commonComponents';
+import { toUserMessage } from '../../errorMessages';
 import ICloudClient, {
+  DEFAULT_HME_NOTE,
+  detectAuthenticatedClient,
   HmeEmail,
+  isAuthError,
+  ListHmeResult,
   PremiumMailSettings,
 } from '../../iCloudClient';
-import { MessageType, sendMessageToTab } from '../../messages';
 import {
+  AutofillFailureReason,
+  MessageType,
+  sendMessageToTab,
+} from '../../messages';
+import {
+  ClientState,
   DEFAULT_STORE,
   getBrowserStorageValue,
-  setBrowserStorageValue,
+  normaliseOptions,
   Store,
+  toClientState,
 } from '../../storage';
 import './Popup.css';
 
 import Fuse from 'fuse.js';
-import isEqual from 'lodash.isequal';
 import browser from 'webextension-polyfill';
 import { isFirefox } from '../../browserUtils';
 import { useBrowserStorageState } from '../../hooks';
+import { hasICloudAccess, requestICloudAccess } from '../../permissions';
 import {
   CONTEXT_MENU_ITEM_ID,
+  ICLOUD_UNREACHABLE_COPY,
+  SIGNED_IN_CTA_COPY,
   SIGNED_OUT_CTA_COPY,
 } from '../Background/constants';
-import { PopupState, STATE_MACHINE_TRANSITIONS } from './stateMachine';
+import { PopupState } from './stateMachine';
 import {
+  addCachedEmail,
   clearHmeListCache,
   getCachedHmeList,
   refreshHmeListCache,
+  removeCachedEmail,
+  setCachedForwardTo,
   updateCachedHmeList,
   updateCachedEmail,
 } from '../../hmeCache';
 
-const SignInInstructions = () => {
+type SignInInstructionsProps = {
+  isChecking: boolean;
+  isUnreachable: boolean;
+  onCheckAgain: () => void;
+};
+
+const SignInInstructions = (props: SignInInstructionsProps) => {
   const userguideUrl = browser.runtime.getURL('userguide.html');
 
   return (
@@ -76,45 +111,38 @@ const SignInInstructions = () => {
         <div className="space-y-2 text-pretty text-sm leading-5">
           <p>
             To use this extension, sign in to your iCloud account on{' '}
-            <Link
-              href="https://icloud.com"
-              className="font-semibold text-primary-light dark:text-blue-400"
-              aria-label="Go to iCloud.com"
-            >
+            <Link href="https://icloud.com" className="font-semibold">
               icloud.com
             </Link>
             .
           </p>
           <p>
             Complete the full sign-in process, including{' '}
-            <span className="font-semibold">two-factor authentication</span> and{' '}
-            <span className="font-semibold">Trust This Browser</span>.
+            <span className="font-semibold">two-factor authentication</span>.
           </p>
         </div>
         <div
           className="flex p-3 text-sm border border-line-light dark:border-line-dark rounded-xl bg-surface-light dark:bg-surface-dark shadow-sm dark:shadow-none"
-          role="alert"
+          role="note"
         >
           <FontAwesomeIcon icon={faInfoCircle} className="mr-2 mt-1" />
-          <span className="sr-only">Info</span>
           <div>
             <span className="font-semibold">Pro-tip:</span> Tick the{' '}
-            <span className="font-semibold">Keep me signed in</span> box
+            <span className="font-semibold">Keep me signed in</span> box and
+            trust this browser so you stay signed in.
           </div>
         </div>
         {isFirefox && (
           <div
             className="flex p-3 text-sm border border-line-light dark:border-line-dark rounded-xl bg-surface-light dark:bg-surface-dark shadow-sm dark:shadow-none"
-            role="alert"
+            role="note"
           >
             <FontAwesomeIcon icon={faFirefoxBrowser} className="mr-2 mt-1" />
-            <span className="sr-only">Info</span>
             <div>
               If using{' '}
               <Link
                 href="https://support.mozilla.org/en-US/kb/containers"
-                className="font-semibold text-primary-light dark:text-blue-400"
-                aria-label="Firefox Multi-Account Containers docs"
+                className="font-semibold"
               >
                 Firefox Containers
               </Link>
@@ -127,47 +155,267 @@ const SignInInstructions = () => {
             href={userguideUrl}
             target="_blank"
             rel="noreferrer"
-            className="w-full min-h-[42px] justify-center text-white bg-action-light hover:bg-actionHover-light dark:text-text-dark dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-2 focus:outline-none focus:ring-primary-light/30 dark:focus:ring-white/20 font-semibold rounded-lg px-5 py-2.5 text-center inline-flex items-center shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]"
-            aria-label="Help"
+            className={buttonClassName()}
           >
-            <FontAwesomeIcon icon={faQuestionCircle} className="mr-1" />
+            <FontAwesomeIcon icon={faQuestionCircle} />
             Help
           </a>
           <a
             href="https://icloud.com"
             target="_blank"
             rel="noreferrer"
-            className="w-full min-h-[42px] justify-center text-white bg-action-light hover:bg-actionHover-light dark:text-text-dark dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-2 focus:outline-none focus:ring-primary-light/30 dark:focus:ring-white/20 font-semibold rounded-lg px-5 py-2.5 text-center inline-flex items-center shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]"
-            aria-label="Go to iCloud.com"
+            className={buttonClassName()}
           >
-            <FontAwesomeIcon icon={faExternalLink} className="mr-1" /> Go to
-            icloud.com
+            <FontAwesomeIcon icon={faExternalLink} />
+            Go to icloud.com
           </a>
         </div>
+        <LoadingButton
+          type="button"
+          loading={props.isChecking}
+          onClick={props.onCheckAgain}
+        >
+          <FontAwesomeIcon icon={faRefresh} />
+          Check again
+        </LoadingButton>
+        {props.isUnreachable && (
+          <ErrorMessage>{ICLOUD_UNREACHABLE_COPY}</ErrorMessage>
+        )}
       </div>
     </TitledComponent>
   );
 };
 
+const ACCESS_DENIED_COPY =
+  "Access wasn't allowed. The extension can't reach iCloud without it.";
+const ACCESS_REQUEST_FAILED_COPY = "Couldn't ask for access. Please try again.";
+
+// Shown while the extension may not access iCloud, for example after the user
+// revoked its access in Firefox or limited its site access in Chromium.
+const AccessInstructions = (props: { onGranted: () => void }) => {
+  const { onGranted } = props;
+  const [isRequesting, setIsRequesting] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const onAllowClick = () => {
+    // Browsers only prompt during the click, so this call must come first.
+    // When Firefox closes the popup to prompt, the next one finds the access.
+    const request = requestICloudAccess();
+    setIsRequesting(true);
+    setError(undefined);
+    request
+      .then((granted) => (granted ? onGranted() : setError(ACCESS_DENIED_COPY)))
+      .catch((e) => {
+        console.debug('Could not request access to iCloud', e);
+        setError(ACCESS_REQUEST_FAILED_COPY);
+      })
+      .finally(() => setIsRequesting(false));
+  };
+
+  return (
+    <TitledComponent
+      title="Apple Hide My Email"
+      subtitle="Allow access to iCloud"
+      hideHeader
+    >
+      <div className="space-y-4 p-4">
+        <div className="space-y-2 text-pretty text-sm leading-5">
+          <p>
+            Allow access to iCloud so the extension can create and manage your
+            Hide My Email addresses.
+          </p>
+          <p className="text-muted-light dark:text-muted-dark">
+            This only covers icloud.com and icloud.com.cn.
+            {isFirefox &&
+              ' If this popup closes, open it again after allowing access.'}
+          </p>
+        </div>
+        <LoadingButton
+          type="button"
+          loading={isRequesting}
+          onClick={onAllowClick}
+        >
+          <FontAwesomeIcon icon={faUnlock} />
+          Allow access
+        </LoadingButton>
+        {error && <ErrorMessage>{error}</ErrorMessage>}
+      </div>
+    </TitledComponent>
+  );
+};
+
+const FEEDBACK_DURATION_MS = 1600;
+
+// Always rendered, so that screen readers announce a message when it appears.
+const StatusMessage = (props: {
+  message?: string;
+  isError?: boolean;
+  className?: string;
+}) => {
+  const toneClassName = props.isError
+    ? 'text-red-600 dark:text-red-300'
+    : 'text-emerald-700 dark:text-emerald-300';
+
+  return (
+    <p
+      role="status"
+      className={
+        props.message
+          ? `mb-0 text-xs leading-5 ${toneClassName} ${props.className || ''}`
+          : 'sr-only'
+      }
+    >
+      {props.message}
+    </p>
+  );
+};
+
+type Status = { message: string; isError?: boolean };
+
+const AUTOFILL_FAILED_COPY = "Couldn't fill the field.";
+
+const autofillFailureMessage = (reason: AutofillFailureReason): string => {
+  switch (reason) {
+    case 'no-target':
+      return 'Click into an email field on the page first.';
+    case 'unsupported-field':
+      return "That field can't be filled.";
+    case 'unreachable':
+      return "Can't fill fields on this page.";
+    default:
+      return AUTOFILL_FAILED_COPY;
+  }
+};
+
+// Copies or autofills an address and reports the outcome. Successes are shown
+// briefly; errors stay until the next action.
+const useAddressActions = (address: string) => {
+  const [status, setStatus] = useState<Status>();
+  const [isAutofilling, setIsAutofilling] = useState(false);
+
+  useEffect(() => {
+    if (!status || status.isError) return;
+    const timeout = window.setTimeout(
+      () => setStatus(undefined),
+      FEEDBACK_DURATION_MS
+    );
+    return () => window.clearTimeout(timeout);
+  }, [status]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(address);
+      setStatus({ message: 'Copied' });
+    } catch (e) {
+      console.debug('Could not copy the address', e);
+      setStatus({ message: "Couldn't copy the address.", isError: true });
+    }
+  };
+
+  const autofill = async () => {
+    if (isAutofilling) return;
+    setIsAutofilling(true);
+    try {
+      const response = await sendMessageToTab(MessageType.Autofill, {
+        data: address,
+      });
+      setStatus(
+        response.ok
+          ? { message: 'Filled' }
+          : { message: autofillFailureMessage(response.reason), isError: true }
+      );
+    } catch (e) {
+      console.debug('Could not autofill the address', e);
+      setStatus({ message: AUTOFILL_FAILED_COPY, isError: true });
+    } finally {
+      setIsAutofilling(false);
+    }
+  };
+
+  return { status, isAutofilling, copy, autofill };
+};
+
+// Asks for confirmation in place of the trigger before a destructive action.
+const ConfirmAction = (props: {
+  prompt: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+  children: (requestConfirmation: () => void) => ReactNode;
+}) => {
+  const [confirming, setConfirming] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const promptId = useId();
+
+  // Focuses the last button shown: Cancel in the prompt, otherwise the
+  // trigger, which shows the progress of the action.
+  const setConfirmingAndFocus = (value: boolean) => {
+    flushSync(() => setConfirming(value));
+    const buttons = containerRef.current?.querySelectorAll('button');
+    buttons?.[buttons.length - 1]?.focus();
+  };
+
+  return (
+    <div ref={containerRef}>
+      {confirming ? (
+        <div role="group" aria-labelledby={promptId} className="space-y-2">
+          <p
+            id={promptId}
+            className="mb-0 px-1 text-sm font-semibold text-text-light dark:text-text-dark"
+          >
+            {props.prompt}
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className={buttonClassName({ variant: 'danger' })}
+              onClick={() => {
+                setConfirmingAndFocus(false);
+                props.onConfirm();
+              }}
+            >
+              {props.confirmLabel}
+            </button>
+            <button
+              type="button"
+              className={buttonClassName({ variant: 'neutral' })}
+              onClick={() => setConfirmingAndFocus(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        props.children(() => setConfirmingAndFocus(true))
+      )}
+    </div>
+  );
+};
+
 const ReservationResult = (props: { hme: HmeEmail }) => {
-  const onCopyToClipboardClick = async () => {
-    await navigator.clipboard.writeText(props.hme.hme);
-  };
+  const { status, isAutofilling, copy, autofill } = useAddressActions(
+    props.hme.hme
+  );
+  const cardRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const addressId = useId();
 
-  const onAutofillClick = async () => {
-    await sendMessageToTab(MessageType.Autofill, {
-      data: props.hme.hme,
-      inputElementXPath: props.hme.inputElementXPath,
-    });
-  };
+  // The card may be below the fold of the popup. Moving the focus to it also
+  // announces it to screen readers.
+  useEffect(() => {
+    cardRef.current?.scrollIntoView({ block: 'nearest' });
+    cardRef.current?.focus({ preventScroll: true });
+  }, []);
 
-  const btnClassName =
-    'inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-action-light px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-transform hover:bg-actionHover-light active:scale-[0.96] focus:outline-none focus:ring-2 focus:ring-primary-light/30 dark:bg-action-dark dark:text-text-dark dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)] dark:hover:bg-actionHover-dark dark:focus:ring-white/20';
+  const btnClassName = buttonClassName();
 
   return (
     <div
-      className="space-y-3 rounded-xl bg-emerald-50 p-3 text-sm shadow-[0_0_0_1px_rgba(5,150,105,0.16),0_1px_2px_-1px_rgba(0,0,0,0.06)] dark:bg-emerald-900/20 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]"
-      role="alert"
+      ref={cardRef}
+      tabIndex={-1}
+      className="space-y-3 rounded-xl bg-emerald-50 p-3 text-sm shadow-[0_0_0_1px_rgba(5,150,105,0.16),0_1px_2px_-1px_rgba(0,0,0,0.06)] focus:outline-none dark:bg-emerald-900/20 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]"
+      role="group"
+      aria-labelledby={titleId}
+      aria-describedby={addressId}
     >
       <div className="flex items-start gap-2.5">
         <span
@@ -177,94 +425,140 @@ const ReservationResult = (props: { hme: HmeEmail }) => {
           <FontAwesomeIcon icon={faCheck} className="text-xs" />
         </span>
         <div className="min-w-0">
-          <p className="font-semibold leading-5 text-emerald-900 dark:text-emerald-100">
+          <p
+            id={titleId}
+            className="font-semibold leading-5 text-emerald-900 dark:text-emerald-100"
+          >
             Email reserved
           </p>
-          <p className="break-all leading-5 text-emerald-700 dark:text-emerald-300">
+          <p
+            id={addressId}
+            className="break-all leading-5 text-emerald-700 dark:text-emerald-300"
+          >
             {props.hme.hme}
           </p>
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          className={btnClassName}
-          onClick={onCopyToClipboardClick}
-        >
+        <button type="button" className={btnClassName} onClick={copy}>
           <FontAwesomeIcon icon={faClipboard} />
-          Copy to clipboard
+          Copy
         </button>
         <button
           type="button"
           className={btnClassName}
-          onClick={onAutofillClick}
+          onClick={autofill}
+          aria-disabled={isAutofilling || undefined}
+          aria-busy={isAutofilling || undefined}
         >
-          <FontAwesomeIcon icon={faCheck} />
+          <FontAwesomeIcon icon={faPenToSquare} />
           Autofill
         </button>
       </div>
+      <StatusMessage message={status?.message} isError={status?.isError} />
     </div>
   );
 };
 
+// A text button for secondary actions such as Retry. While busy, it stays
+// focusable and ignores clicks.
 const FooterButton = (
-  props: { label: string; icon: IconDefinition } & DetailedHTMLProps<
-    ButtonHTMLAttributes<HTMLButtonElement>,
-    HTMLButtonElement
+  props: {
+    label: string;
+    icon: IconDefinition;
+    busy?: boolean;
+  } & Omit<
+    DetailedHTMLProps<
+      ButtonHTMLAttributes<HTMLButtonElement>,
+      HTMLButtonElement
+    >,
+    'className' | 'disabled'
   >
 ) => {
-  const { label, icon, className, ...buttonProps } = props;
-
-  const defaultClassName =
-    'min-h-[40px] px-2 inline-flex items-center text-primary-light dark:text-blue-400 hover:text-actionHover-light dark:hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-primary-light/30 dark:focus:ring-white/20 rounded-md';
+  const { label, icon, busy, onClick, ...buttonProps } = props;
 
   return (
     <button
-      className={`${defaultClassName} ${className || ''}`}
+      type="button"
+      className={`press-scale inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-md px-2 font-semibold text-primary-light hover:text-actionHover-light aria-disabled:cursor-not-allowed aria-disabled:opacity-60 dark:text-blue-400 dark:hover:text-blue-300 ${FOCUS_RING_CLASS_NAME}`}
+      aria-disabled={busy || undefined}
+      aria-busy={busy || undefined}
       {...buttonProps}
+      onClick={(e) => {
+        if (!busy) onClick?.(e);
+      }}
     >
-      <FontAwesomeIcon icon={icon} className="mr-1" />
+      <FontAwesomeIcon icon={icon} />
       {label}
     </button>
   );
 };
 
-async function performDeauthSideEffects(): Promise<void> {
+async function updateContextMenu(isSignedIn: boolean): Promise<void> {
+  // Firefox for Android has no context menus.
+  if (!browser.contextMenus) {
+    return;
+  }
+
   await browser.contextMenus
-    .update(CONTEXT_MENU_ITEM_ID, {
-      title: SIGNED_OUT_CTA_COPY,
-      enabled: false,
-    })
+    .update(
+      CONTEXT_MENU_ITEM_ID,
+      isSignedIn
+        ? { title: SIGNED_IN_CTA_COPY, enabled: true }
+        : { title: SIGNED_OUT_CTA_COPY, enabled: false }
+    )
     .catch(console.debug);
+}
+
+async function performDeauthSideEffects(): Promise<void> {
+  await Promise.all([
+    clearHmeListCache().catch(console.debug),
+    updateContextMenu(false),
+  ]);
 }
 
 const SignOutButton = (props: {
   callback: () => void;
   client: ICloudClient;
 }) => {
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
+  // The callback leaves the signed-in views, so the button is not reset.
+  const signOut = async () => {
+    setIsSigningOut(true);
+    await props.client.signOut();
+    props.callback();
+  };
+
   return (
-    <FooterButton
-      className="popup-signout-button w-full min-h-[48px] justify-start rounded-lg px-3 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-inset focus:ring-red-500/30 dark:focus:ring-red-400/30"
-      onClick={async () => {
-        await props.client.signOut();
-        setBrowserStorageValue('clientState', undefined);
-        clearHmeListCache().catch(console.debug);
-        performDeauthSideEffects();
-        props.callback();
-      }}
-      label="Sign out"
-      icon={faSignOut}
-    />
+    <ConfirmAction
+      prompt="Sign out of iCloud in this browser?"
+      confirmLabel="Sign out"
+      onConfirm={signOut}
+    >
+      {(requestConfirmation) => (
+        <button
+          type="button"
+          className="flex min-h-[48px] w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-red-600 hover:bg-red-50 hover:text-red-700 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-red-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 dark:text-red-300 dark:hover:bg-[#3f1015] dark:hover:text-red-200 dark:focus-visible:outline-red-400"
+          onClick={() => {
+            if (!isSigningOut) requestConfirmation();
+          }}
+          aria-disabled={isSigningOut || undefined}
+          aria-busy={isSigningOut || undefined}
+        >
+          <FontAwesomeIcon icon={faSignOut} />
+          {isSigningOut ? 'Signing out…' : 'Sign out of iCloud'}
+        </button>
+      )}
+    </ConfirmAction>
   );
 };
 
-const DEFAULT_HME_NOTE = 'Generated with Apple Hide My Email extension';
-
 const HmeGenerator = (props: {
-  callback: (action: 'MANAGE' | 'SIGN_OUT') => void;
-  signOutCallback: () => void;
   client: ICloudClient;
+  onSessionExpired: () => void;
 }) => {
+  const { onSessionExpired } = props;
   const [hmeEmail, setHmeEmail] = useState<string>();
   const [hmeError, setHmeError] = useState<string>();
 
@@ -277,24 +571,41 @@ const HmeGenerator = (props: {
   const [tabHost, setTabHost] = useState('');
 
   const [note, setNote] = useState(DEFAULT_HME_NOTE);
-  const [label, setLabel] = useState<string>();
+  const [label, setLabel] = useState('');
 
-  useEffect(() => {
-    const fetchHmeEmail = async () => {
+  const latestGenerateRequestRef = useRef(0);
+
+  const generateHmeEmail = useCallback(
+    async (client: ICloudClient) => {
+      // Only the latest request may update the address, so an earlier
+      // response cannot replace the address the user is about to reserve.
+      const requestId = ++latestGenerateRequestRef.current;
+      const isLatestRequest = () =>
+        requestId === latestGenerateRequestRef.current;
+
       setHmeError(undefined);
       setIsEmailRefreshSubmitting(true);
       try {
-        const pms = new PremiumMailSettings(props.client);
-        setHmeEmail(await pms.generateHme());
+        const pms = new PremiumMailSettings(client);
+        const generatedHme = await pms.generateHme();
+        if (isLatestRequest()) setHmeEmail(generatedHme);
       } catch (e) {
-        setHmeError(e.toString());
+        if (!isLatestRequest()) return;
+        if (isAuthError(e)) {
+          onSessionExpired();
+        } else {
+          setHmeError(toUserMessage(e));
+        }
       } finally {
-        setIsEmailRefreshSubmitting(false);
+        if (isLatestRequest()) setIsEmailRefreshSubmitting(false);
       }
-    };
+    },
+    [onSessionExpired]
+  );
 
-    fetchHmeEmail();
-  }, [props.client]);
+  useEffect(() => {
+    generateHmeEmail(props.client);
+  }, [props.client, generateHmeEmail]);
 
   useEffect(() => {
     const getTabHost = async () => {
@@ -306,66 +617,76 @@ const HmeGenerator = (props: {
       if (tabUrl !== undefined) {
         const { hostname } = new URL(tabUrl);
         setTabHost(hostname);
-        setLabel(hostname);
+        // Keep a label the user has already typed.
+        setLabel((currentLabel) => currentLabel || hostname);
       }
     };
 
     getTabHost().catch(console.error);
   }, []);
 
+  const isRegenerateBusy = isEmailRefreshSubmitting || isUseSubmitting;
+
   const onEmailRefreshClick = async () => {
-    setIsEmailRefreshSubmitting(true);
+    if (isRegenerateBusy) return;
     setReservedHme(undefined);
-    setHmeError(undefined);
     setReserveError(undefined);
-    try {
-      const pms = new PremiumMailSettings(props.client);
-      setHmeEmail(await pms.generateHme());
-    } catch (e) {
-      setHmeError(e.toString());
-    } finally {
-      setIsEmailRefreshSubmitting(false);
-    }
+    await generateHmeEmail(props.client);
   };
 
   const onUseSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setIsUseSubmitting(true);
+    if (hmeEmail === undefined || isUseSubmitting) return;
+
     setReservedHme(undefined);
     setReserveError(undefined);
 
-    if (hmeEmail !== undefined) {
-      try {
-        const pms = new PremiumMailSettings(props.client);
-        const reservedHme = await pms.reserveHme(
-          hmeEmail,
-          label || tabHost,
-          note || undefined
-        );
-        setReservedHme(reservedHme);
-        await updateCachedHmeList(props.client, (result) => ({
-          ...result,
-          hmeEmails: [reservedHme, ...result.hmeEmails],
-        }));
-        setLabel(undefined);
-        setNote(DEFAULT_HME_NOTE);
-      } catch (e) {
-        setReserveError(e.toString());
-      }
+    const reservationLabel = label.trim() || tabHost;
+    if (!reservationLabel) {
+      setReserveError('Enter a label.');
+      return;
     }
-    setIsUseSubmitting(false);
+
+    setIsUseSubmitting(true);
+    try {
+      const pms = new PremiumMailSettings(props.client);
+      // An empty note is saved as no note.
+      const reserved = await pms.reserveHme(
+        hmeEmail,
+        reservationLabel,
+        note.trim()
+      );
+      // The address is reserved even if it cannot be added to the cache.
+      updateCachedHmeList(props.client, addCachedEmail(reserved)).catch(
+        console.debug
+      );
+      setReservedHme(reserved);
+      setLabel(tabHost);
+      setNote(DEFAULT_HME_NOTE);
+    } catch (e) {
+      if (isAuthError(e)) {
+        onSessionExpired();
+      } else {
+        setReserveError(toUserMessage(e));
+      }
+    } finally {
+      setIsUseSubmitting(false);
+    }
   };
 
   const isReservationFormDisabled =
     !hmeEmail || isEmailRefreshSubmitting || hmeEmail === reservedHme?.hme;
+  // Inputs stay unchanged while the address is being reserved. They are made
+  // read-only rather than disabled, so that they keep the keyboard focus.
+  const areReservationInputsReadOnly = isUseSubmitting;
 
-  const reservationFormInputClassName =
-    'appearance-none rounded-lg relative block w-full min-h-[42px] px-3 py-2 border border-line-light dark:border-line-dark placeholder-muted-light dark:placeholder-zinc-600 text-text-light dark:text-text-dark bg-control-light dark:bg-control-dark focus:outline-none focus:border-primary-light dark:focus:border-zinc-500 focus:ring-2 focus:ring-primary-light/10 dark:focus:ring-white/10 focus:z-10 sm:text-sm';
   const regenerateLabel = hmeEmail ? 'Regenerate address' : 'Generate address';
+  const labelClassName = 'mb-1 block text-sm font-medium';
 
   return (
     <div className="flex min-h-full w-full items-center justify-center px-3 py-4">
       <div className="w-full max-w-sm">
+        <h2 className="sr-only">Create an address</h2>
         <TitledComponent
           title="Apple Hide My Email"
           subtitle={`Create an address for '${tabHost}'`}
@@ -373,30 +694,29 @@ const HmeGenerator = (props: {
         >
           <div className="text-center space-y-1">
             <div className="flex flex-col items-center gap-2">
-              <span className="flex min-h-[40px] max-w-full items-center justify-center gap-2 text-2xl font-semibold tracking-tight tabular-nums">
-                <span
-                  className="min-w-0 max-w-full truncate"
-                  aria-live="polite"
-                  aria-busy={isEmailRefreshSubmitting}
-                  title={hmeEmail || undefined}
-                >
-                  {isEmailRefreshSubmitting ? (
-                    <LoadingIndicator label="Generating an address" />
-                  ) : (
-                    hmeEmail || (
-                      <span className="text-base text-muted-light dark:text-muted-dark">
-                        Address unavailable
-                      </span>
-                    )
-                  )}
-                </span>
-              </span>
+              <p
+                className="flex min-h-[40px] max-w-full items-center justify-center break-all text-xl font-semibold leading-7 tracking-tight tabular-nums"
+                aria-live="polite"
+                aria-busy={isEmailRefreshSubmitting}
+              >
+                {isEmailRefreshSubmitting ? (
+                  <LoadingIndicator
+                    label="Generating an address"
+                    isLive={false}
+                  />
+                ) : (
+                  hmeEmail || (
+                    <span className="text-base text-muted-light dark:text-muted-dark">
+                      Address unavailable
+                    </span>
+                  )
+                )}
+              </p>
               <button
                 type="button"
-                className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-line-light bg-control-light px-3 text-sm font-medium text-primary-light shadow-sm transition-colors hover:bg-elevated-light hover:text-actionHover-light focus:outline-none focus:ring-2 focus:ring-primary-light/30 disabled:cursor-not-allowed disabled:opacity-60 dark:border-line-dark dark:bg-control-dark dark:text-blue-400 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.06)] dark:hover:bg-elevated-dark dark:hover:text-blue-300 dark:focus:ring-white/20"
+                className={`press-scale inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-zinc-300 bg-control-light px-3 text-sm font-medium text-primary-light shadow-sm hover:bg-zinc-100 hover:text-actionHover-light aria-disabled:cursor-not-allowed aria-disabled:opacity-60 dark:border-zinc-700 dark:bg-control-dark dark:text-blue-400 dark:shadow-none dark:hover:bg-zinc-800 dark:hover:text-blue-300 ${FOCUS_RING_CLASS_NAME}`}
                 onClick={onEmailRefreshClick}
-                disabled={isEmailRefreshSubmitting}
-                aria-label={regenerateLabel}
+                aria-disabled={isRegenerateBusy || undefined}
                 aria-busy={isEmailRefreshSubmitting}
               >
                 <FontAwesomeIcon icon={faRefresh} aria-hidden="true" />
@@ -406,49 +726,48 @@ const HmeGenerator = (props: {
             {hmeError && <ErrorMessage>{hmeError}</ErrorMessage>}
           </div>
           <div className="space-y-3">
-            <form
-              className={`space-y-3 ${
-                isReservationFormDisabled ? 'opacity-70' : ''
-              }`}
-              onSubmit={onUseSubmit}
-            >
+            <form className="space-y-3" onSubmit={onUseSubmit}>
               <div>
-                <label htmlFor="label" className="block font-medium">
+                <label htmlFor="label" className={labelClassName}>
                   Label
                 </label>
                 <input
                   id="label"
                   placeholder={tabHost}
                   required
-                  value={label || ''}
+                  value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  className={reservationFormInputClassName}
+                  className={TEXT_INPUT_CLASS_NAME}
                   disabled={isReservationFormDisabled}
+                  readOnly={areReservationInputsReadOnly}
                 />
               </div>
               <div>
-                <label htmlFor="note" className="block font-medium">
+                <label htmlFor="note" className={labelClassName}>
                   Note
                 </label>
                 <textarea
                   id="note"
                   rows={1}
-                  className={reservationFormInputClassName}
-                  placeholder={DEFAULT_HME_NOTE}
-                  value={note || ''}
+                  className={TEXT_INPUT_CLASS_NAME}
+                  placeholder="Optional"
+                  value={note}
                   onChange={(e) => setNote(e.target.value)}
                   disabled={isReservationFormDisabled}
+                  readOnly={areReservationInputsReadOnly}
                 ></textarea>
               </div>
               <LoadingButton
                 loading={isUseSubmitting}
                 disabled={isReservationFormDisabled}
               >
-                Use
+                Reserve address
               </LoadingButton>
               {reserveError && <ErrorMessage>{reserveError}</ErrorMessage>}
             </form>
-            {reservedHme && <ReservationResult hme={reservedHme} />}
+            {reservedHme && (
+              <ReservationResult key={reservedHme.hme} hme={reservedHme} />
+            )}
           </div>
         </TitledComponent>
       </div>
@@ -456,242 +775,204 @@ const HmeGenerator = (props: {
   );
 };
 
+type HmeAction = 'activation' | 'deletion';
+
 const HmeDetails = (props: {
   hme: HmeEmail;
   client: ICloudClient;
-  activationCallback: () => void;
+  pendingAction?: HmeAction;
+  onPendingActionChange: (action: HmeAction | undefined) => void;
+  activationCallback: (isActive: boolean) => void;
   deletionCallback: () => void;
+  onSessionExpired: () => void;
 }) => {
-  const [isActivateSubmitting, setIsActivateSubmitting] = useState(false);
-  const [isDeleteSubmitting, setIsDeleteSubmitting] = useState(false);
-  const [storedXPath, setStoredXPath] = useState<string>();
   const [error, setError] = useState<string>();
 
-  // Reset the error and the loaders when a new HME prop is passed to this component
+  // Reset the error when another address is shown. Addresses are compared by
+  // ID, as a refreshed list passes a new object for the same address.
   useEffect(() => {
     setError(undefined);
-    setIsActivateSubmitting(false);
-    setIsDeleteSubmitting(false);
-    getBrowserStorageValue(`hme_xpath_${props.hme.hme}`).then(setStoredXPath);
-  }, [props.hme]);
+  }, [props.hme.anonymousId]);
 
-  const onActivationClick = async () => {
-    setIsActivateSubmitting(true);
+  const handleError = (e: unknown) => {
+    if (isAuthError(e)) {
+      props.onSessionExpired();
+    } else {
+      setError(toUserMessage(e));
+    }
+  };
+
+  // Only one action runs on an address at a time, so that, for example, a
+  // reactivation cannot hide the Delete button while a deletion is running.
+  const runAction = async (
+    action: HmeAction,
+    request: (pms: PremiumMailSettings) => Promise<void>
+  ) => {
+    if (props.pendingAction !== undefined) return;
+
+    props.onPendingActionChange(action);
+    setError(undefined);
     try {
-      const pms = new PremiumMailSettings(props.client);
-      if (props.hme.isActive) {
-        await pms.deactivateHme(props.hme.anonymousId);
+      await request(new PremiumMailSettings(props.client));
+    } catch (e) {
+      handleError(e);
+    } finally {
+      props.onPendingActionChange(undefined);
+    }
+  };
+
+  const onActivationClick = () => {
+    const { anonymousId, isActive } = props.hme;
+    return runAction('activation', async (pms) => {
+      if (isActive) {
+        await pms.deactivateHme(anonymousId);
       } else {
-        await pms.reactivateHme(props.hme.anonymousId);
+        await pms.reactivateHme(anonymousId);
       }
-      props.activationCallback();
-    } catch (e) {
-      setError(e.toString());
-    } finally {
-      setIsActivateSubmitting(false);
-    }
-  };
-
-  const onDeletionClick = async () => {
-    setIsDeleteSubmitting(true);
-    try {
-      const pms = new PremiumMailSettings(props.client);
-      await pms.deleteHme(props.hme.anonymousId);
-      props.deletionCallback();
-    } catch (e) {
-      setError(e.toString());
-    } finally {
-      setIsDeleteSubmitting(false);
-    }
-  };
-
-  const onCopyClick = async () => {
-    await navigator.clipboard.writeText(props.hme.hme);
-  };
-
-  const onAutofillClick = async () => {
-    await sendMessageToTab(MessageType.Autofill, {
-      data: props.hme.hme,
-      inputElementXPath: storedXPath,
+      props.activationCallback(!isActive);
     });
   };
 
-  const btnClassName =
-    'w-full min-h-[42px] justify-center text-white dark:text-text-dark focus:ring-2 focus:outline-none font-semibold rounded-lg px-2 py-3 text-center inline-flex items-center';
-  const labelClassName = 'font-bold text-text-light dark:text-text-dark';
-  const valueClassName =
-    'text-muted-light dark:text-muted-dark truncate tabular-nums';
+  const onDeletionClick = () => {
+    const { anonymousId } = props.hme;
+    return runAction('deletion', async (pms) => {
+      await pms.deleteHme(anonymousId);
+      props.deletionCallback();
+    });
+  };
 
+  const isActivationPending = props.pendingAction === 'activation';
+  const isDeletionPending = props.pendingAction === 'deletion';
+  const termClassName = 'font-semibold text-text-light dark:text-text-dark';
+  const valueClassName =
+    'break-words text-muted-light dark:text-muted-dark tabular-nums';
+
+  // Copy and Autofill are offered in the row above the details.
   return (
-    <div className="space-y-2">
-      <div>
-        <p className={labelClassName}>Email</p>
-        <p title={props.hme.hme} className={valueClassName}>
-          {props.hme.isActive || (
-            <FontAwesomeIcon
-              title="Deactivated"
-              icon={faBan}
-              className="text-red-500 dark:text-red-400 mr-1"
-            />
-          )}
-          {props.hme.hme}
-        </p>
-      </div>
-      <div>
-        <p className={labelClassName}>Label</p>
-        <p title={props.hme.label} className={valueClassName}>
-          {props.hme.label}
-        </p>
-      </div>
-      <div>
-        <p className={labelClassName}>Forward To</p>
-        <p title={props.hme.forwardToEmail} className={valueClassName}>
-          {props.hme.forwardToEmail}
-        </p>
-      </div>
-      <div>
-        <p className={labelClassName}>Created at</p>
-        <p className={valueClassName}>
-          {new Date(props.hme.createTimestamp).toLocaleString()}
-        </p>
-      </div>
-      {props.hme.note && (
+    <div className="space-y-3 text-sm">
+      <dl className="space-y-2">
         <div>
-          <p className={labelClassName}>Note</p>
-          <p title={props.hme.note} className={valueClassName}>
-            {props.hme.note}
-          </p>
+          <dt className={termClassName}>Email</dt>
+          <dd className={`${valueClassName} break-all`}>
+            {props.hme.isActive || (
+              <FontAwesomeIcon
+                title="Deactivated"
+                icon={faBan}
+                className="text-red-600 dark:text-red-400 mr-1"
+              />
+            )}
+            {props.hme.hme}
+          </dd>
         </div>
-      )}
+        <div>
+          <dt className={termClassName}>Label</dt>
+          <dd className={valueClassName}>{props.hme.label}</dd>
+        </div>
+        <div>
+          <dt className={termClassName}>Forward-to address</dt>
+          <dd className={`${valueClassName} break-all`}>
+            {props.hme.forwardToEmail}
+          </dd>
+        </div>
+        <div>
+          <dt className={termClassName}>Created</dt>
+          <dd className={valueClassName}>
+            {new Date(props.hme.createTimestamp).toLocaleString()}
+          </dd>
+        </div>
+        {props.hme.note && (
+          <div>
+            <dt className={termClassName}>Note</dt>
+            <dd className={`${valueClassName} whitespace-pre-wrap`}>
+              {props.hme.note}
+            </dd>
+          </div>
+        )}
+      </dl>
       {error && <ErrorMessage>{error}</ErrorMessage>}
-      <div className="grid grid-cols-3 gap-2">
-        <button
-          title="Copy"
-          className={`${btnClassName} bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20 shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]`}
-          onClick={onCopyClick}
-        >
-          <FontAwesomeIcon icon={faClipboard} />
-        </button>
-        <button
-          title="Autofill"
-          className={`${btnClassName} bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20 shadow-sm dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]`}
-          onClick={onAutofillClick}
-        >
-          <FontAwesomeIcon icon={faCheck} />
-        </button>
+      <div className="space-y-2">
         <LoadingButton
-          title={props.hme.isActive ? 'Deactivate' : 'Reactivate'}
-          className={`${btnClassName} ${
-            props.hme.isActive
-              ? 'bg-red-600 hover:bg-red-700 dark:bg-red-950 dark:hover:bg-red-900 focus:ring-red-500/30 dark:focus:ring-red-500/20'
-              : 'bg-action-light hover:bg-actionHover-light dark:bg-action-dark dark:hover:bg-actionHover-dark focus:ring-primary-light/30 dark:focus:ring-white/20'
-          }`}
+          type="button"
+          variant={props.hme.isActive ? 'danger' : 'primary'}
           onClick={onActivationClick}
-          loading={isActivateSubmitting}
+          loading={isActivationPending}
+          disabled={isDeletionPending}
         >
           <FontAwesomeIcon icon={props.hme.isActive ? faBan : faRefresh} />
+          {props.hme.isActive ? 'Deactivate' : 'Reactivate'}
         </LoadingButton>
         {!props.hme.isActive && (
-          <LoadingButton
-            title="Delete"
-            className={`${btnClassName} bg-red-600 hover:bg-red-700 dark:bg-red-950 dark:hover:bg-red-900 focus:ring-red-500/30 dark:focus:ring-red-500/20 col-span-3`}
-            onClick={onDeletionClick}
-            loading={isDeleteSubmitting}
+          <ConfirmAction
+            prompt="Delete permanently?"
+            confirmLabel="Confirm"
+            onConfirm={onDeletionClick}
           >
-            <FontAwesomeIcon icon={faTrashAlt} className="mr-1" /> Delete
-          </LoadingButton>
+            {(requestConfirmation) => (
+              <LoadingButton
+                type="button"
+                variant="danger"
+                onClick={requestConfirmation}
+                loading={isDeletionPending}
+                disabled={isActivationPending}
+              >
+                <FontAwesomeIcon icon={faTrashAlt} />
+                Delete
+              </LoadingButton>
+            )}
+          </ConfirmAction>
         )}
       </div>
     </div>
   );
 };
 
-const searchHmeEmails = (
-  searchPrompt: string,
-  hmeEmails: HmeEmail[]
-): HmeEmail[] | undefined => {
-  if (!searchPrompt) {
-    return undefined;
-  }
-
-  const searchEngine = new Fuse(hmeEmails, {
-    keys: ['label', 'hme'],
+const createHmeSearchIndex = (hmeEmails: HmeEmail[]): Fuse<HmeEmail> =>
+  new Fuse(hmeEmails, {
+    keys: ['label', 'hme', 'note'],
     threshold: 0.4,
+    // Match anywhere in a field, not only near its start.
+    ignoreLocation: true,
   });
-  const searchResults = searchEngine.search(searchPrompt);
-  return searchResults.map((result) => result.item);
-};
 
 const HmeListItem = (props: {
   hme: HmeEmail;
   client: ICloudClient;
   isExpanded: boolean;
   onToggleSettings: () => void;
-  activationCallback: () => void;
+  activationCallback: (isActive: boolean) => void;
   deletionCallback: () => void;
+  onSessionExpired: () => void;
 }) => {
-  const [storedXPath, setStoredXPath] = useState<string>();
-  const [isCopied, setIsCopied] = useState(false);
-  const [isAutofillSubmitting, setIsAutofillSubmitting] = useState(false);
+  const { status, isAutofilling, copy, autofill } = useAddressActions(
+    props.hme.hme
+  );
+  const isCopied = status?.message === 'Copied';
+  // Kept here rather than in the details, so that closing and reopening them
+  // while a request runs does not enable the actions again.
+  const [pendingAction, setPendingAction] = useState<HmeAction>();
+  const detailsId = useId();
 
-  useEffect(() => {
-    let isMounted = true;
-    setIsCopied(false);
-    setStoredXPath(props.hme.inputElementXPath);
-    getBrowserStorageValue(`hme_xpath_${props.hme.hme}`)
-      .then((value) => {
-        if (isMounted && typeof value === 'string') setStoredXPath(value);
-      })
-      .catch(console.debug);
-
-    return () => {
-      isMounted = false;
-    };
-  }, [props.hme.hme, props.hme.inputElementXPath]);
-
-  const onCopyClick = async () => {
-    try {
-      await navigator.clipboard.writeText(props.hme.hme);
-      setIsCopied(true);
-      window.setTimeout(() => setIsCopied(false), 1600);
-    } catch (e) {
-      console.debug(e);
-    }
-  };
-
-  const onAutofillClick = async () => {
-    setIsAutofillSubmitting(true);
-    try {
-      await sendMessageToTab(MessageType.Autofill, {
-        data: props.hme.hme,
-        inputElementXPath: storedXPath,
-      });
-    } catch (e) {
-      console.debug(e);
-    } finally {
-      setIsAutofillSubmitting(false);
-    }
-  };
-
-  const iconButtonClassName =
-    'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-light dark:text-muted-dark hover:bg-surface-light dark:hover:bg-surface-dark hover:text-primary-light dark:hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary-light/30 dark:focus:ring-white/20';
-  const labelInitial = props.hme.label.trim().charAt(0).toUpperCase() || '@';
+  // Cached addresses come from storage, which may hold malformed values.
+  const label = String(props.hme.label ?? '');
+  // Array.from keeps characters outside the BMP, such as emoji, whole.
+  const labelInitial = Array.from(label.trim())[0]?.toUpperCase() || '@';
 
   return (
-    <article
-      className={`overflow-hidden rounded-xl border border-line-light dark:border-line-dark bg-elevated-light dark:bg-elevated-dark transition-colors ${
+    <li
+      className={`overflow-hidden rounded-xl border border-line-light dark:border-line-dark bg-surface-light dark:bg-elevated-dark ${
         props.isExpanded
           ? 'shadow-sm dark:shadow-[0_0_0_1px_rgba(96,165,250,0.18)]'
           : ''
       }`}
     >
-      <div className="flex min-h-[68px] items-center gap-2 px-3 py-2 transition-colors hover:bg-surface-light dark:hover:bg-surface-dark">
+      <div className="flex min-h-[68px] items-center gap-1 px-3 py-2 transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800">
+        {/* The visible label, state and address name the button. */}
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary-light/30 dark:focus:ring-white/20"
+          className={`flex min-w-0 flex-1 items-center gap-3 self-stretch rounded-lg text-left ${FOCUS_RING_CLASS_NAME}`}
           onClick={props.onToggleSettings}
           aria-expanded={props.isExpanded}
-          aria-label={`View settings for ${props.hme.label}`}
+          aria-controls={props.isExpanded ? detailsId : undefined}
         >
           <span
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-semibold ${
@@ -699,21 +980,22 @@ const HmeListItem = (props: {
                 ? 'bg-blue-100 text-blue-700 dark:bg-[#172554] dark:text-blue-300'
                 : 'bg-red-100 text-red-700 dark:bg-[#450a0a] dark:text-red-300'
             }`}
+            aria-hidden="true"
           >
             {props.hme.isActive ? (
               labelInitial
             ) : (
-              <FontAwesomeIcon icon={faBan} title="Deactivated" />
+              <FontAwesomeIcon icon={faBan} />
             )}
           </span>
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-2">
               <span className="truncate text-sm font-semibold text-text-light dark:text-text-dark">
-                {props.hme.label}
+                {label}
               </span>
               {!props.hme.isActive && (
-                <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-red-600 dark:text-red-300">
-                  Paused
+                <span className="shrink-0 text-xs font-medium text-red-700 dark:text-red-300">
+                  Deactivated
                 </span>
               )}
             </span>
@@ -721,12 +1003,18 @@ const HmeListItem = (props: {
               {props.hme.hme}
             </span>
           </span>
+          <FontAwesomeIcon
+            icon={faChevronDown}
+            className={`shrink-0 px-1 text-xs text-muted-light transition-transform dark:text-muted-dark ${
+              props.isExpanded ? 'rotate-180' : ''
+            }`}
+          />
         </button>
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            className={iconButtonClassName}
-            onClick={onCopyClick}
+            className={ICON_BUTTON_CLASS_NAME}
+            onClick={copy}
             title={isCopied ? 'Copied' : 'Copy address'}
             aria-label={isCopied ? 'Copied' : 'Copy address'}
           >
@@ -734,82 +1022,124 @@ const HmeListItem = (props: {
           </button>
           <button
             type="button"
-            className={iconButtonClassName}
-            onClick={onAutofillClick}
-            disabled={isAutofillSubmitting}
+            className={ICON_BUTTON_CLASS_NAME}
+            onClick={autofill}
+            aria-disabled={isAutofilling || undefined}
             title="Autofill address"
             aria-label="Autofill address"
           >
-            {isAutofillSubmitting ? (
+            {isAutofilling ? (
               <LoadingIndicator label="Autofilling address" />
             ) : (
-              <FontAwesomeIcon icon={faCheck} />
+              <FontAwesomeIcon icon={faPenToSquare} />
             )}
-          </button>
-          <button
-            type="button"
-            className={iconButtonClassName}
-            onClick={props.onToggleSettings}
-            aria-expanded={props.isExpanded}
-            aria-label={
-              props.isExpanded ? 'Close address settings' : 'Address settings'
-            }
-            title={props.isExpanded ? 'Close settings' : 'Address settings'}
-          >
-            <FontAwesomeIcon icon={faCog} />
           </button>
         </div>
       </div>
+      <StatusMessage
+        message={status?.message}
+        isError={status?.isError}
+        className="px-3 pb-2"
+      />
       {props.isExpanded && (
-        <div className="border-t border-line-light dark:border-line-dark bg-surface-light dark:bg-surface-dark p-3">
+        <div
+          id={detailsId}
+          className="border-t border-line-light dark:border-line-dark bg-elevated-light dark:bg-surface-dark p-3"
+        >
           <HmeDetails
             client={props.client}
             hme={props.hme}
+            pendingAction={pendingAction}
+            onPendingActionChange={setPendingAction}
             activationCallback={props.activationCallback}
             deletionCallback={props.deletionCallback}
+            onSessionExpired={props.onSessionExpired}
           />
         </div>
       )}
-    </article>
+    </li>
   );
 };
 
+// A cached list that cannot be read or has an unexpected shape is ignored, so
+// that the list is loaded from iCloud instead.
+const readCachedHmeList = async (
+  client: ICloudClient
+): Promise<ListHmeResult | undefined> => {
+  try {
+    const cached = await getCachedHmeList(client);
+    const { hmeEmails, forwardToEmails }: Partial<ListHmeResult> = cached ?? {};
+    if (
+      Array.isArray(hmeEmails) &&
+      hmeEmails.every((hme) => typeof hme === 'object' && hme !== null) &&
+      (forwardToEmails === undefined || Array.isArray(forwardToEmails))
+    ) {
+      return cached;
+    }
+  } catch (e) {
+    console.debug('Could not read the cached addresses', e);
+  }
+  return undefined;
+};
+
+const sortByNewest = (hmeEmails: HmeEmail[]): HmeEmail[] =>
+  [...hmeEmails].sort((a, b) => b.createTimestamp - a.createTimestamp);
+
+const REFRESH_FAILED_COPY = "Couldn't refresh — showing saved addresses";
+
 const HmeManager = (props: {
-  callback: (action: 'GENERATE' | 'SIGN_OUT') => void;
-  signOutCallback: () => void;
   client: ICloudClient;
+  onSessionExpired: () => void;
 }) => {
+  const { onSessionExpired } = props;
   const [fetchedHmeEmails, setFetchedHmeEmails] = useState<HmeEmail[]>();
+  // Shown in place of the list when there is nothing to show, and as a
+  // notice above it when saved addresses are shown instead.
   const [hmeEmailsError, setHmeEmailsError] = useState<string>();
   const [isFetching, setIsFetching] = useState(true);
+  const [fetchCount, setFetchCount] = useState(0);
   const [searchPrompt, setSearchPrompt] = useState<string>();
   const [expandedHmeId, setExpandedHmeId] = useState<string>();
+
+  // Whitespace alone is not a search.
+  const searchQuery = searchPrompt?.trim() ?? '';
+  const searchIndex = useMemo(
+    () => fetchedHmeEmails && createHmeSearchIndex(fetchedHmeEmails),
+    [fetchedHmeEmails]
+  );
+  const searchResults = useMemo(
+    () =>
+      searchQuery && searchIndex
+        ? searchIndex.search(searchQuery).map((result) => result.item)
+        : undefined,
+    [searchIndex, searchQuery]
+  );
 
   useEffect(() => {
     let isMounted = true;
     const fetchHmeList = async () => {
-      setHmeEmailsError(undefined);
-      const cached = await getCachedHmeList(props.client);
-      if (cached && isMounted) {
-        setFetchedHmeEmails(
-          [...cached.hmeEmails].sort(
-            (a, b) => b.createTimestamp - a.createTimestamp
-          )
-        );
-        setIsFetching(false);
-      }
-
+      setIsFetching(true);
       try {
+        const cached = await readCachedHmeList(props.client);
+        if (!isMounted) return;
+        if (cached) setFetchedHmeEmails(sortByNewest(cached.hmeEmails));
+
         const result = await refreshHmeListCache(props.client);
-        if (isMounted) {
-          setFetchedHmeEmails(
-            [...result.hmeEmails].sort(
-              (a, b) => b.createTimestamp - a.createTimestamp
-            )
-          );
+        if (!isMounted) return;
+        setHmeEmailsError(undefined);
+        if (result) {
+          setFetchedHmeEmails(sortByNewest(result.hmeEmails));
+        } else {
+          // An address changed while the list loaded, so load it again.
+          setFetchCount((count) => count + 1);
         }
       } catch (e) {
-        if (!cached && isMounted) setHmeEmailsError(e.toString());
+        if (!isMounted) return;
+        if (isAuthError(e)) {
+          onSessionExpired();
+        } else {
+          setHmeEmailsError(toUserMessage(e));
+        }
       } finally {
         if (isMounted) setIsFetching(false);
       }
@@ -819,39 +1149,57 @@ const HmeManager = (props: {
     return () => {
       isMounted = false;
     };
-  }, [props.client]);
+  }, [props.client, onSessionExpired, fetchCount]);
 
-  const activationCallbackFactory = (hmeEmail: HmeEmail) => () => {
-    const newHmeEmail = { ...hmeEmail, isActive: !hmeEmail.isActive };
-    setFetchedHmeEmails((prevFetchedHmeEmails) =>
-      prevFetchedHmeEmails?.map((item) =>
-        isEqual(item, hmeEmail) ? newHmeEmail : item
-      )
-    );
-    updateCachedHmeList(
-      props.client,
-      updateCachedEmail(hmeEmail, () => newHmeEmail)
-    ).catch(console.debug);
-  };
+  const onRetryClick = () => setFetchCount((count) => count + 1);
 
-  const deletionCallbackFactory = (hmeEmail: HmeEmail) => () => {
+  const refreshNotice = hmeEmailsError !== undefined && (
+    <ErrorMessage>
+      <div className="flex items-center justify-between gap-2">
+        <span>{REFRESH_FAILED_COPY}</span>
+        <FooterButton
+          label="Retry"
+          icon={faRefresh}
+          busy={isFetching}
+          onClick={onRetryClick}
+        />
+      </div>
+    </ErrorMessage>
+  );
+
+  // Addresses are matched by ID, as the list may have been refreshed since
+  // the request started.
+  const activationCallbackFactory =
+    (anonymousId: string) => (isActive: boolean) => {
+      const setIsActive = (hmeEmail: HmeEmail): HmeEmail => ({
+        ...hmeEmail,
+        isActive,
+      });
+      setFetchedHmeEmails((prevFetchedHmeEmails) =>
+        prevFetchedHmeEmails?.map((item) =>
+          item.anonymousId === anonymousId ? setIsActive(item) : item
+        )
+      );
+      updateCachedHmeList(
+        props.client,
+        updateCachedEmail(anonymousId, setIsActive)
+      ).catch(console.debug);
+    };
+
+  const deletionCallbackFactory = (anonymousId: string) => () => {
     setExpandedHmeId((currentId) =>
-      currentId === hmeEmail.anonymousId ? undefined : currentId
+      currentId === anonymousId ? undefined : currentId
     );
     setFetchedHmeEmails((prevFetchedHmeEmails) =>
-      prevFetchedHmeEmails?.filter((item) => !isEqual(item, hmeEmail))
+      prevFetchedHmeEmails?.filter((item) => item.anonymousId !== anonymousId)
     );
-    updateCachedHmeList(props.client, (result) => ({
-      ...result,
-      hmeEmails: result.hmeEmails.filter(
-        (item) => item.anonymousId !== hmeEmail.anonymousId
-      ),
-    })).catch(console.debug);
+    updateCachedHmeList(props.client, removeCachedEmail(anonymousId)).catch(
+      console.debug
+    );
   };
 
   const hmeListGrid = (fetchedHmeEmails: HmeEmail[]) => {
-    const hmeEmails =
-      searchHmeEmails(searchPrompt || '', fetchedHmeEmails) || fetchedHmeEmails;
+    const hmeEmails = searchResults ?? fetchedHmeEmails;
 
     const searchBox = (
       <div className="relative">
@@ -861,9 +1209,9 @@ const HmeManager = (props: {
         <input
           type="search"
           value={searchPrompt || ''}
-          className="min-h-[42px] w-full rounded-xl border border-line-light bg-control-light pl-10 pr-3 text-sm text-text-light placeholder-muted-light focus:border-primary-light focus:outline-none focus:ring-2 focus:ring-primary-light/10 dark:border-line-dark dark:bg-control-dark dark:text-text-dark dark:placeholder-zinc-500 dark:focus:border-blue-400 dark:focus:ring-blue-400/20"
+          className="block min-h-[42px] w-full rounded-lg border border-zinc-500 bg-control-light pl-10 pr-3 text-sm text-text-light placeholder-muted-light focus:border-primary-light focus:outline-none focus:ring-1 focus:ring-primary-light dark:bg-control-dark dark:text-text-dark dark:placeholder-muted-dark dark:focus:border-blue-400 dark:focus:ring-blue-400"
           placeholder="Search addresses"
-          aria-label="Search through your HideMyEmail addresses"
+          aria-label="Search addresses"
           onChange={(e) => {
             setSearchPrompt(e.target.value);
           }}
@@ -873,84 +1221,102 @@ const HmeManager = (props: {
 
     const noSearchResult = (
       <div className="rounded-xl border border-dashed border-line-light p-6 text-center text-sm text-muted-light dark:border-line-dark dark:text-muted-dark">
-        No addresses match &quot;{searchPrompt}&quot;
+        No addresses match &quot;{searchQuery}&quot;
       </div>
     );
 
+    // The popup's main area is the only scroll container. Its scroll padding
+    // keeps focused rows clear of the sticky search bar.
     return (
-      <div className="min-w-0 overflow-hidden" style={{ height: 409 }}>
-        <div className="h-full min-w-0 overflow-y-auto">
-          <div className="sticky top-0 z-10 border-b border-line-light bg-background-light p-3 dark:border-line-dark dark:bg-background-dark">
-            {searchBox}
-          </div>
-          <div className="space-y-2 px-3 pt-3 pb-3">
-            {hmeEmails.length === 0 && searchPrompt
-              ? noSearchResult
-              : hmeEmails.map((hme) => (
-                  <HmeListItem
-                    key={hme.anonymousId}
-                    client={props.client}
-                    hme={hme}
-                    isExpanded={expandedHmeId === hme.anonymousId}
-                    onToggleSettings={() =>
-                      setExpandedHmeId((currentId) =>
-                        currentId === hme.anonymousId
-                          ? undefined
-                          : hme.anonymousId
-                      )
-                    }
-                    activationCallback={activationCallbackFactory(hme)}
-                    deletionCallback={deletionCallbackFactory(hme)}
-                  />
-                ))}
-          </div>
+      <div className="min-w-0">
+        <div className="sticky top-0 z-10 border-b border-line-light bg-background-light p-3 dark:border-line-dark dark:bg-background-dark">
+          {searchBox}
+        </div>
+        <div className="space-y-2 p-3">
+          {refreshNotice}
+          {hmeEmails.length === 0 && searchQuery ? (
+            noSearchResult
+          ) : (
+            <ul className="space-y-2">
+              {hmeEmails.map((hme) => (
+                <HmeListItem
+                  key={hme.anonymousId}
+                  client={props.client}
+                  hme={hme}
+                  isExpanded={expandedHmeId === hme.anonymousId}
+                  onToggleSettings={() =>
+                    setExpandedHmeId((currentId) =>
+                      currentId === hme.anonymousId
+                        ? undefined
+                        : hme.anonymousId
+                    )
+                  }
+                  activationCallback={activationCallbackFactory(
+                    hme.anonymousId
+                  )}
+                  deletionCallback={deletionCallbackFactory(hme.anonymousId)}
+                  onSessionExpired={onSessionExpired}
+                />
+              ))}
+            </ul>
+          )}
         </div>
       </div>
     );
   };
 
   const emptyState = (
-    <div className="p-6 text-center text-lg text-muted-light dark:text-muted-dark rounded-xl bg-surface-light dark:bg-surface-dark border border-line-light dark:border-line-dark">
-      There are no emails to list
+    <div className="rounded-xl border border-line-light bg-surface-light p-6 text-center text-sm text-muted-light dark:border-line-dark dark:bg-surface-dark dark:text-muted-dark">
+      No addresses yet
     </div>
   );
 
   const resolveMainChildComponent = (): ReactNode => {
-    if (isFetching) {
+    if (fetchedHmeEmails === undefined && isFetching) {
       return (
-        <div className="flex h-[409px] items-center justify-center">
+        <div className="flex flex-1 items-center justify-center p-3">
           <LoadingIndicator label="Loading addresses" />
         </div>
       );
     }
 
-    if (hmeEmailsError) {
-      return <ErrorMessage>{hmeEmailsError}</ErrorMessage>;
+    if (fetchedHmeEmails === undefined && hmeEmailsError !== undefined) {
+      return (
+        <div className="space-y-3 p-3">
+          <ErrorMessage>{hmeEmailsError}</ErrorMessage>
+          <LoadingButton
+            type="button"
+            loading={isFetching}
+            onClick={onRetryClick}
+          >
+            <FontAwesomeIcon icon={faRefresh} />
+            Retry
+          </LoadingButton>
+        </div>
+      );
     }
 
     if (!fetchedHmeEmails || fetchedHmeEmails.length === 0) {
-      return emptyState;
+      return (
+        <div className="space-y-3 p-3">
+          {refreshNotice}
+          {emptyState}
+        </div>
+      );
     }
 
     return hmeListGrid(fetchedHmeEmails);
   };
 
   return (
-    <TitledComponent
-      title="Apple Hide My Email"
-      subtitle="Manage your HideMyEmail addresses"
-      hideHeader
-    >
+    <div className="flex min-h-full flex-col text-base">
+      <h2 className="sr-only">Your addresses</h2>
       {resolveMainChildComponent()}
-    </TitledComponent>
+    </div>
   );
 };
 
-const constructClient = (clientState: Store['clientState']): ICloudClient => {
-  if (clientState === undefined) {
-    throw new Error('Cannot construct client when client state is undefined');
-  }
-
+const constructClient = (clientState: ClientState): ICloudClient => {
   return new ICloudClient(
     clientState.setupUrl,
     clientState.webservices,
@@ -958,38 +1324,78 @@ const constructClient = (clientState: Store['clientState']): ICloudClient => {
   );
 };
 
+// Only these fields change which session and endpoint a client talks to.
+// Comparing them, instead of the whole clientState, stops refreshed values of
+// other webservices from re-creating clients or re-writing clientState.
+const clientIdentityKey = (
+  clientState: Store['clientState']
+): string | undefined =>
+  clientState === undefined
+    ? undefined
+    : JSON.stringify([
+        clientState.setupUrl,
+        clientState.clientId,
+        clientState.dsid,
+        clientState.webservices?.premiummailsettings?.url,
+      ]);
+
+// Keeps one client per identity so that unrelated popup re-renders do not
+// restart the generate and list requests of views that depend on it. The
+// client is kept in state, updated during render when the identity changes,
+// so that it is built from the full stored webservices.
+const useIdentityStableClient = (
+  clientState: Store['clientState']
+): ICloudClient | undefined => {
+  const identityKey = clientIdentityKey(clientState);
+  const [current, setCurrent] = useState<{
+    identityKey?: string;
+    client?: ICloudClient;
+  }>({});
+
+  if (current.identityKey === identityKey) {
+    return current.client;
+  }
+
+  const next = {
+    identityKey,
+    client:
+      clientState === undefined ? undefined : constructClient(clientState),
+  };
+  setCurrent(next);
+  return next.client;
+};
+
+const requireClient = (client: ICloudClient | undefined): ICloudClient => {
+  if (client === undefined) {
+    throw new Error('Cannot render an authenticated view without a client');
+  }
+
+  return client;
+};
+
 const transitionToNextStateElement = (
   state: PopupState,
-  setState: (state: PopupState) => void,
-  clientState: Store['clientState']
+  client: ICloudClient | undefined,
+  signInProps: SignInInstructionsProps,
+  onSessionExpired: () => void
 ): ReactElement => {
   switch (state) {
     case PopupState.SignedOut: {
-      return <SignInInstructions />;
+      return <SignInInstructions {...signInProps} />;
     }
     case PopupState.Authenticated: {
-      const handleAuthenticatedAction = (action: 'MANAGE' | 'SIGN_OUT') => {
-        setState(STATE_MACHINE_TRANSITIONS[state][action]);
-      };
-      const handleSignOut = () => handleAuthenticatedAction('SIGN_OUT');
       return (
         <HmeGenerator
-          callback={handleAuthenticatedAction}
-          signOutCallback={handleSignOut}
-          client={constructClient(clientState)}
+          client={requireClient(client)}
+          onSessionExpired={onSessionExpired}
         />
       );
     }
     case PopupState.AuthenticatedAndManaging: {
-      const handleManagingAction = (action: 'GENERATE' | 'SIGN_OUT') => {
-        setState(STATE_MACHINE_TRANSITIONS[state][action]);
-      };
-      const handleSignOut = () => handleManagingAction('SIGN_OUT');
       return (
         <HmeManager
-          callback={handleManagingAction}
-          signOutCallback={handleSignOut}
-          client={constructClient(clientState)}
+          client={requireClient(client)}
+          onSessionExpired={onSessionExpired}
         />
       );
     }
@@ -1019,114 +1425,105 @@ const Disclaimer = () => {
   );
 };
 
-const SELECT_FWD_TO_SIGNED_OUT_CTA_COPY =
-  'To select a new Forward-To address, you first need to sign-in by following the instructions on the extension pop-up.';
-
-const SelectFwdToForm = () => {
-  const [selectedFwdToEmail, setSelectedFwdToEmail] = useState<string>();
+const SelectFwdToForm = (props: {
+  client: ICloudClient;
+  onSessionExpired: () => void;
+}) => {
+  const { client, onSessionExpired } = props;
+  // The address saved on iCloud, and the one the user picked but has not
+  // saved yet. Loaded lists only update the saved address, so that they do
+  // not undo the user's pick.
+  const [savedFwdToEmail, setSavedFwdToEmail] = useState<string>();
+  const [pickedFwdToEmail, setPickedFwdToEmail] = useState<string>();
   const [fwdToEmails, setFwdToEmails] = useState<string[]>();
   const [isFetching, setIsFetching] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSaved, setIsSaved] = useState(false);
   const [listHmeError, setListHmeError] = useState<string>();
   const [updateFwdToError, setUpdateFwdToError] = useState<string>();
-  const [clientState, setClientState, isClientStateLoading] =
-    useBrowserStorageState('clientState', undefined);
+
+  useEffect(() => {
+    if (!isSaved) return;
+    const timeout = window.setTimeout(
+      () => setIsSaved(false),
+      FEEDBACK_DURATION_MS
+    );
+    return () => window.clearTimeout(timeout);
+  }, [isSaved]);
+
+  // A pick that is no longer offered falls back to the saved address.
+  const selectedFwdToEmail =
+    pickedFwdToEmail !== undefined && fwdToEmails?.includes(pickedFwdToEmail)
+      ? pickedFwdToEmail
+      : savedFwdToEmail;
+  const hasUnsavedChange =
+    selectedFwdToEmail !== undefined && selectedFwdToEmail !== savedFwdToEmail;
 
   useEffect(() => {
     let isMounted = true;
+    const showList = (result: ListHmeResult) => {
+      setFwdToEmails(result.forwardToEmails);
+      setSavedFwdToEmail(result.selectedForwardTo);
+    };
     const fetchHmeList = async () => {
       setListHmeError(undefined);
       setIsFetching(true);
-
-      if (clientState?.setupUrl === undefined) {
-        setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-        setIsFetching(false);
-        return;
-      }
-
-      const client = new ICloudClient(
-        clientState.setupUrl,
-        clientState.webservices,
-        clientState
-      );
-      const cached = await getCachedHmeList(client);
-      if (cached && isMounted) {
-        setFwdToEmails(cached.forwardToEmails);
-        setSelectedFwdToEmail(cached.selectedForwardTo);
-        setIsFetching(false);
-      }
-      const isClientAuthenticated = await client.isAuthenticated();
-      if (!isClientAuthenticated) {
-        if (!cached && isMounted) {
-          setListHmeError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-          setIsFetching(false);
-        }
-        return;
-      }
-
-      const nextClientState = {
-        ...clientState,
-        webservices: client.webservices,
-        ...client.context(),
-      };
-      if (!isEqual(clientState, nextClientState)) {
-        setClientState(nextClientState);
-      }
-
       try {
+        const cached = await readCachedHmeList(client);
+        if (!isMounted) return;
+        if (cached) showList(cached);
+
+        // Dropped when the address was saved while the list loaded.
         const result = await refreshHmeListCache(client);
-        if (isMounted) {
-          setFwdToEmails((prevState) =>
-            isEqual(prevState, result.forwardToEmails)
-              ? prevState
-              : result.forwardToEmails
-          );
-          setSelectedFwdToEmail(result.selectedForwardTo);
-        }
+        if (isMounted && result) showList(result);
       } catch (e) {
-        if (!cached && isMounted) setListHmeError(e.toString());
+        if (!isMounted) return;
+        if (isAuthError(e)) {
+          onSessionExpired();
+        } else {
+          setListHmeError(toUserMessage(e));
+        }
       } finally {
         if (isMounted) setIsFetching(false);
       }
     };
 
-    !isClientStateLoading && fetchHmeList().catch(console.error);
+    fetchHmeList().catch(console.error);
     return () => {
       isMounted = false;
     };
-  }, [clientState, isClientStateLoading, setClientState]);
+  }, [client, onSessionExpired]);
 
   const onSelectedFwdToSubmit = async (
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
+    if (isSubmitting || !selectedFwdToEmail) return;
+
+    const fwdToEmail = selectedFwdToEmail;
+    setUpdateFwdToError(undefined);
+    setIsSaved(false);
     setIsSubmitting(true);
-    if (clientState === undefined) {
-      console.error('onSelectedFwdToSubmit: clientState is undefined');
-      setUpdateFwdToError(SELECT_FWD_TO_SIGNED_OUT_CTA_COPY);
-    } else if (selectedFwdToEmail) {
-      try {
-        const client = new ICloudClient(
-          clientState.setupUrl,
-          clientState.webservices,
-          clientState
-        );
-        const pms = new PremiumMailSettings(client);
-        await pms.updateForwardToHme(selectedFwdToEmail);
-        await updateCachedHmeList(client, (result) => ({
-          ...result,
-          selectedForwardTo: selectedFwdToEmail,
-        }));
-      } catch (e) {
-        setUpdateFwdToError(e.toString());
+    try {
+      await new PremiumMailSettings(client).updateForwardToHme(fwdToEmail);
+      updateCachedHmeList(client, setCachedForwardTo(fwdToEmail)).catch(
+        console.debug
+      );
+      setSavedFwdToEmail(fwdToEmail);
+      setPickedFwdToEmail(undefined);
+      setIsSaved(true);
+    } catch (e) {
+      if (isAuthError(e)) {
+        onSessionExpired();
+      } else {
+        setUpdateFwdToError(toUserMessage(e));
       }
-    } else {
-      setUpdateFwdToError('No Forward To address has been selected.');
+    } finally {
+      setIsSubmitting(false);
     }
-    setIsSubmitting(false);
   };
 
-  if (isFetching) {
+  if (fwdToEmails === undefined && isFetching) {
     return (
       <div className="flex min-h-[120px] items-center justify-center">
         <LoadingIndicator label="Loading forwarding addresses" />
@@ -1134,13 +1531,18 @@ const SelectFwdToForm = () => {
     );
   }
 
-  if (listHmeError !== undefined) {
-    return <ErrorMessage>{listHmeError}</ErrorMessage>;
+  // Once addresses are shown, a failed reload keeps them on screen.
+  if (fwdToEmails === undefined && listHmeError !== undefined) {
+    return (
+      <div className="p-3">
+        <ErrorMessage inset>{listHmeError}</ErrorMessage>
+      </div>
+    );
   }
 
   return (
     <form onSubmit={onSelectedFwdToSubmit}>
-      <div className="divide-y divide-line-light dark:divide-line-dark">
+      <div>
         {fwdToEmails?.map((fwdToEmail, key) => {
           const isSelected = fwdToEmail === selectedFwdToEmail;
 
@@ -1153,7 +1555,10 @@ const SelectFwdToForm = () => {
               key={fwdToEmail}
             >
               <input
-                onChange={() => setSelectedFwdToEmail(fwdToEmail)}
+                onChange={() => {
+                  setPickedFwdToEmail(fwdToEmail);
+                  setIsSaved(false);
+                }}
                 checked={isSelected}
                 id={`radio-${key}`}
                 type="radio"
@@ -1161,20 +1566,23 @@ const SelectFwdToForm = () => {
                 name="forward-to-email"
                 className="popup-choice-control"
               />
-              <span className="min-w-0 truncate text-text-light dark:text-text-dark">
+              <span className="min-w-0 break-all text-text-light dark:text-text-dark">
                 {fwdToEmail}
               </span>
             </label>
           );
         })}
       </div>
-      <LoadingButton
-        loading={isSubmitting}
-        className="mx-3 mb-3 mt-3 min-h-[40px] w-[calc(100%-1.5rem)] rounded-lg px-4 py-2 text-sm"
-      >
-        Save changes
-      </LoadingButton>
-      {updateFwdToError && <ErrorMessage>{updateFwdToError}</ErrorMessage>}
+      <div className="space-y-2 p-3">
+        <LoadingButton loading={isSubmitting} disabled={!hasUnsavedChange}>
+          Save changes
+        </LoadingButton>
+        <StatusMessage message={isSaved ? 'Saved' : undefined} />
+        {listHmeError && <ErrorMessage inset>{listHmeError}</ErrorMessage>}
+        {updateFwdToError && (
+          <ErrorMessage inset>{updateFwdToError}</ErrorMessage>
+        )}
+      </div>
     </form>
   );
 };
@@ -1184,6 +1592,7 @@ const AutofillForm = () => {
     'iCloudHmeOptions',
     DEFAULT_STORE.iCloudHmeOptions
   );
+  const normalisedOptions = normaliseOptions(options);
 
   return (
     <form className="p-4">
@@ -1194,13 +1603,13 @@ const AutofillForm = () => {
         <input
           onChange={() =>
             setOptions({
-              ...options,
+              ...normalisedOptions,
               autofill: {
-                contextMenu: !options.autofill.contextMenu,
+                contextMenu: !normalisedOptions.autofill.contextMenu,
               },
             })
           }
-          checked={options.autofill.contextMenu}
+          checked={normalisedOptions.autofill.contextMenu}
           id="checkbox-contextMenu"
           type="checkbox"
           name="checkbox-contextMenu"
@@ -1245,8 +1654,9 @@ const SettingsSection = (props: {
 };
 
 const Options = (props: {
-  client?: ICloudClient;
-  signOutCallback?: () => void;
+  client: ICloudClient;
+  signOutCallback: () => void;
+  onSessionExpired: () => void;
 }) => {
   return (
     <TitledComponent title="Apple Hide My Email" subtitle="Settings" hideHeader>
@@ -1255,7 +1665,10 @@ const Options = (props: {
           title="Forward-to address"
           description="Choose where new Hide My Email messages are delivered."
         >
-          <SelectFwdToForm />
+          <SelectFwdToForm
+            client={props.client}
+            onSessionExpired={props.onSessionExpired}
+          />
         </SettingsSection>
         <SettingsSection
           title="Autofill"
@@ -1268,16 +1681,17 @@ const Options = (props: {
             <Disclaimer />
           </div>
         </SettingsSection>
-        {props.client && props.signOutCallback && (
-          <SettingsSection title="Account">
-            <div className="p-1">
-              <SignOutButton
-                callback={props.signOutCallback}
-                client={props.client}
-              />
-            </div>
-          </SettingsSection>
-        )}
+        <SettingsSection
+          title="Account"
+          description="Signs you out of iCloud in this browser, not just this extension."
+        >
+          <div className="p-1">
+            <SignOutButton
+              callback={props.signOutCallback}
+              client={props.client}
+            />
+          </div>
+        </SettingsSection>
       </div>
     </TitledComponent>
   );
@@ -1297,22 +1711,24 @@ const BottomNavigation = (props: {
     ];
 
   return (
-    <nav className="popup-nav border-t border-line-light dark:border-line-dark bg-surface-light dark:bg-surface-dark p-1">
+    <nav
+      aria-label="Primary"
+      className="popup-nav border-t border-line-light dark:border-line-dark bg-surface-light dark:bg-surface-dark p-1"
+    >
       <ul className="flex m-0 p-0 list-none">
         {items.map((item) => {
           const isActive = props.activeView === item.view;
+          // The active item's colours are set in index.css.
           return (
             <li className="flex-1" key={item.view}>
               <button
                 type="button"
-                title={item.label}
-                aria-label={item.label}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => props.onNavigate(item.view)}
-                className={`w-full min-h-[56px] rounded-lg flex flex-col gap-0.5 items-center justify-center px-2 text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary-light/30 dark:focus:ring-white/20 ${
+                className={`w-full min-h-[56px] rounded-lg flex flex-col gap-0.5 items-center justify-center px-2 text-xs font-medium ${INSET_FOCUS_RING_CLASS_NAME} ${
                   isActive
-                    ? 'text-blue-500 dark:text-blue-400'
-                    : 'text-muted-light dark:text-muted-dark hover:text-primary-light dark:hover:text-blue-300'
+                    ? ''
+                    : 'text-muted-light hover:bg-zinc-200 hover:text-actionHover-light dark:text-muted-dark dark:hover:bg-zinc-800 dark:hover:text-blue-300'
                 }`}
               >
                 <FontAwesomeIcon icon={item.icon} className="text-lg" />
@@ -1333,73 +1749,115 @@ const Popup = () => {
   );
   const [clientState, setClientState, isClientStateLoading] =
     useBrowserStorageState('clientState', undefined);
-  const [activeView, setActiveView] = useState<PopupView>('vault');
+  const [selectedView, setSelectedView] = useState<PopupView>();
+  const client = useIdentityStableClient(clientState);
+  const [isChecking, setIsChecking] = useState(false);
+  const [isUnreachable, setIsUnreachable] = useState(false);
+  // Whether the extension may access iCloud; undefined until checked.
+  const [hasAccess, setHasAccess] = useState<boolean>();
 
+  const checkAccess = useCallback(async (): Promise<boolean> => {
+    const granted = await hasICloudAccess();
+    setHasAccess(granted);
+    return granted;
+  }, []);
+
+  // Access is checked before the session, and again whenever the extension's
+  // permissions change while the popup is open.
   useEffect(() => {
-    if (isClientStateLoading || clientState?.setupUrl === undefined) return;
+    const onPermissionsChanged = () => {
+      checkAccess().catch(console.error);
+    };
 
-    let isMounted = true;
-    const validatePersistedSession = async () => {
-      const client = constructClient(clientState);
-      const isAuthenticated = await client.isAuthenticated();
-      if (!isMounted) return;
+    onPermissionsChanged();
+    browser.permissions.onAdded.addListener(onPermissionsChanged);
+    browser.permissions.onRemoved.addListener(onPermissionsChanged);
+    return () => {
+      browser.permissions.onAdded.removeListener(onPermissionsChanged);
+      browser.permissions.onRemoved.removeListener(onPermissionsChanged);
+    };
+  }, [checkAccess]);
 
-      if (!isAuthenticated) {
+  // Clears the stored session and the cached addresses, which shows the
+  // sign-in instructions. Without access, iCloud rejects every request, so the
+  // session is kept and the access instructions are shown instead. It is
+  // stable, so that it does not restart the views' requests.
+  const clearSession = useCallback(() => {
+    checkAccess()
+      .then((granted) => {
+        if (!granted) return;
         setState(PopupState.SignedOut);
         setClientState(undefined);
         performDeauthSideEffects();
+      })
+      .catch(console.error);
+  }, [checkAccess, setClientState, setState]);
+
+  // Validates the stored session, or looks for a signed-in account on Apple's
+  // default and China setup services when none is stored. Only a confirmed
+  // sign-out clears the session; when iCloud cannot be reached, it is kept.
+  const checkSession = useCallback(async (): Promise<void> => {
+    setIsChecking(true);
+    try {
+      const storedState = await getBrowserStorageValue('clientState');
+      if (storedState === undefined) {
+        const { authState, client } = await detectAuthenticatedClient();
+        setIsUnreachable(authState === 'unknown');
+        if (client !== undefined) {
+          setClientState(toClientState(client));
+          updateContextMenu(true);
+        }
         return;
       }
 
-      const nextClientState = {
-        ...clientState,
-        webservices: client.webservices,
-        ...client.context(),
-      };
-      if (!isEqual(clientState, nextClientState)) {
-        setClientState(nextClientState);
+      const client = constructClient(storedState);
+      const authState = await client.getAuthState();
+      if (authState === 'signedOut') {
+        clearSession();
+      } else if (authState === 'authenticated') {
+        const nextClientState = toClientState(client, storedState);
+        if (
+          clientIdentityKey(storedState) !== clientIdentityKey(nextClientState)
+        ) {
+          setClientState(nextClientState);
+        }
       }
-    };
+    } finally {
+      setIsChecking(false);
+    }
+  }, [clearSession, setClientState]);
 
-    validatePersistedSession().catch(console.error);
-    return () => {
-      isMounted = false;
-    };
-  }, [setState, setClientState, clientState, isClientStateLoading]);
+  // Checked when the popup opens, and again once access is allowed.
+  useEffect(() => {
+    if (hasAccess) checkSession().catch(console.error);
+  }, [hasAccess, checkSession]);
 
   useEffect(() => {
     if (state === PopupState.Authenticated) {
-      setActiveView('generator');
-    } else if (
-      state === PopupState.AuthenticatedAndManaging ||
-      (state === PopupState.SignedOut && clientState !== undefined)
-    ) {
-      setActiveView('vault');
+      setSelectedView('generator');
+    } else if (state === PopupState.AuthenticatedAndManaging) {
+      setSelectedView('vault');
     }
-  }, [state, clientState]);
+  }, [state]);
 
-  if (isStateLoading || isClientStateLoading) {
+  if (hasAccess === undefined || isStateLoading || isClientStateLoading) {
     return (
-      <div className="flex h-[540px] w-full items-center justify-center bg-background-light p-4 text-text-light dark:bg-background-dark dark:text-text-dark">
+      <div className="flex h-full w-full items-center justify-center bg-background-light p-4 text-text-light dark:bg-background-dark dark:text-text-dark">
         <LoadingIndicator label="Loading popup" />
       </div>
     );
   }
 
-  const currentState =
-    clientState !== undefined && state === PopupState.SignedOut
-      ? PopupState.AuthenticatedAndManaging
-      : (state as PopupState);
-
-  const isAuthenticated =
-    clientState !== undefined && currentState !== PopupState.SignedOut;
-  const optionsClient =
-    clientState?.setupUrl !== undefined
-      ? constructClient(clientState)
-      : undefined;
+  // Without access, the stored session is kept but not used.
+  const isAuthenticated = hasAccess && clientState !== undefined;
+  // Until the user navigates, show the view saved in popupState so that a
+  // saved generator view does not briefly mount the address list first.
+  const activeView: PopupView =
+    selectedView ??
+    (state === PopupState.Authenticated ? 'generator' : 'vault');
 
   const onNavigate = (view: PopupView) => {
-    setActiveView(view);
+    setSelectedView(view);
     if (view === 'vault') {
       setState(PopupState.AuthenticatedAndManaging);
     } else if (view === 'generator') {
@@ -1408,32 +1866,59 @@ const Popup = () => {
   };
 
   const onSignOut = () => {
-    setActiveView('generator');
-    setState(PopupState.SignedOut);
-    setClientState(undefined);
+    setSelectedView('generator');
+    clearSession();
+  };
+
+  const signInProps: SignInInstructionsProps = {
+    isChecking,
+    isUnreachable,
+    onCheckAgain: () => {
+      checkSession().catch(console.error);
+    },
   };
 
   const renderActiveView = () => {
+    if (!hasAccess) {
+      return (
+        <AccessInstructions
+          onGranted={() => {
+            checkAccess().catch(console.error);
+          }}
+        />
+      );
+    }
+
     if (!isAuthenticated) {
       return transitionToNextStateElement(
         PopupState.SignedOut,
-        setState,
-        clientState
+        client,
+        signInProps,
+        clearSession
       );
     }
 
     if (activeView === 'settings') {
-      return <Options client={optionsClient} signOutCallback={onSignOut} />;
+      return (
+        <Options
+          client={requireClient(client)}
+          signOutCallback={onSignOut}
+          onSessionExpired={clearSession}
+        />
+      );
     }
 
     return transitionToNextStateElement(
       activeView === 'generator'
         ? PopupState.Authenticated
         : PopupState.AuthenticatedAndManaging,
-      setState,
-      clientState
+      client,
+      signInProps,
+      clearSession
     );
   };
+
+  const isAddressListShown = isAuthenticated && activeView === 'vault';
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background-light dark:bg-background-dark text-text-light dark:text-text-dark">
@@ -1446,7 +1931,7 @@ const Popup = () => {
             href={browser.runtime.getURL('userguide.html')}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-muted-light dark:text-muted-dark hover:bg-elevated-light dark:hover:bg-elevated-dark hover:text-blue-500 dark:hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-primary-light/30 dark:focus:ring-white/20"
+            className={ICON_BUTTON_CLASS_NAME}
             title="Help"
             aria-label="Help"
           >
@@ -1454,13 +1939,14 @@ const Popup = () => {
           </a>
         </div>
         <div className="flex items-center gap-2">
-          {isAuthenticated && (
+          {isAuthenticated && activeView !== 'generator' && (
             <button
               type="button"
               onClick={() => onNavigate('generator')}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-blue-500 px-3 text-sm font-semibold text-white shadow-sm hover:bg-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-400/50"
-              title="Create a new address"
-              aria-label="Create a new address"
+              className={buttonClassName({
+                size: 'compact',
+                fullWidth: false,
+              })}
             >
               <FontAwesomeIcon icon={faPlus} />
               New
@@ -1469,7 +1955,11 @@ const Popup = () => {
           <ThemeSwitch />
         </div>
       </header>
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+      <main
+        className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain ${
+          isAddressListShown ? 'scroll-pt-20' : ''
+        }`}
+      >
         {renderActiveView()}
       </main>
       {isAuthenticated && (

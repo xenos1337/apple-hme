@@ -5,24 +5,16 @@
   "author": "Axvant UG (haftungsbeschränkt)",
   "homepage_url": "https://axvant.com/",
   "manifest_version": 3,
+  "minimum_chrome_version": "101",
   "background": { "service_worker": "background.bundle.js" },
   "action": {
     "default_popup": "popup.html",
     "default_icon": "icon-32.png"
   },
-  "declarative_net_request": {
-    "rule_resources": [
-      {
-        "id": "icloud_com_simulation_headers",
-        "enabled": true,
-        "path": "rules.json"
-      }
-    ]
-  },
   "permissions": [
     "activeTab",
     "scripting",
-    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess",
     "storage",
     "contextMenus",
     "webRequest",

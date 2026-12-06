@@ -29,140 +29,83 @@ preserved in [LICENSE](LICENSE).
 <img src="./src/assets/img/demo-content.gif" alt="Extension content demo" width="600" height="auto"/>
 </p>
 
+The demos and screenshots show an earlier version of the interface.
+
 ## Features
 
-- Simple pop-up UI for generating and reserving new Hide My Email addresses
-- Ability to manage existing Hide My Email addresses (including deactivation, reactivation, and deletion)
-- Autofilling on any HTML input element that is relevant to email
-- Quick configuration of Hide My Email settings, such as the Forward-To address, through the Options page of the extension
+- A popup with three tabs: **Addresses**, **New**, and **Settings**
+- Generate and reserve new Hide My Email addresses with a label and an optional
+  note
+- Search, copy, autofill, deactivate, reactivate, and delete existing addresses
+- Create an address and fill it into a field on a web page from the right-click
+  menu
+- Choose the Forward-To address and show or hide the context-menu item in the
+  popup's **Settings** tab
 
-## Options
+## Getting started
 
-### Address autofilling
+The extension supports Chrome 101 or newer, other Chromium-based browsers, and
+Firefox 140 or newer (Firefox for Android 142 or newer). It opens a quickstart
+guide after installation.
 
-The extension can be configured to show a context menu item when right-clicking
-on input fields.
+1. Sign in to your iCloud account on [icloud.com](https://icloud.com) in a
+   regular browser window, including two-factor authentication. In Firefox,
+   sign in from a tab outside any container. Ticking **Keep me signed in** and
+   trusting the browser are optional, but they keep your session, and with it
+   the extension, signed in for longer.
+2. Open the extension popup. If it shows **Allow access**, the extension cannot
+   reach iCloud, for example because its site access was limited in Chromium or
+   turned off in Firefox's add-ons manager. Click **Allow access** and accept
+   the browser prompt. The access covers only icloud.com and icloud.com.cn. In
+   Firefox, the popup may close while it asks; open it again afterwards.
 
-Page access is granted only after an explicit extension or context-menu action.
-The autofill content script is injected on demand using the browser's
-`activeTab` permission instead of running on every website.
+## Address autofilling
+
+### Context menu
+
+Right-click a text, email, or search field on a web page and choose
+**Generate and reserve Hide My Email address**. The extension first checks
+that the field can take an address. Only then does it generate and reserve an
+address labelled with the website's hostname, fill it into the field, and copy
+it to the clipboard. No address is reserved for an unsupported field. If the
+reserved address cannot be filled, for example because the page navigated
+away, a notification shows it, and it is listed in the popup's **Addresses**
+tab.
+
+The context-menu item does not work in cross-origin frames or on pages where
+the browser does not allow extensions to run, such as browser settings pages.
+Create the address in the popup and copy it there instead.
 
 <p align="center">
 <img src="./src/assets/img/readme-context-menu-autofilling.png" alt="Context menu item when right-clicking on input fields" width="400" height="auto"/>
 </p>
 
-You can enable/disable any of the autofilling mechanisms through the Options page of the extension.
+To hide the context-menu item, turn off **Context menu autofill** in the
+popup's **Settings** tab.
+
+### Popup
+
+The popup's **Autofill** buttons, shown after reserving an address in the
+**New** tab and next to each address in the **Addresses** tab, fill the field
+that is currently focused on the page. The field must be a text, email, or
+search field in the page itself, not inside a frame.
+
+## Privacy and permissions
+
+Host access covers only icloud.com and icloud.com.cn. Page access is granted
+only after an explicit popup or context-menu action. The autofill content
+script is injected on demand using the browser's `activeTab` permission
+instead of running on every website.
+
+The hostname of the current website is sent to Apple's iCloud as the label of
+a new address. Nothing is sent to the developer. The Firefox manifest declares
+this as `browsingActivity` in `data_collection_permissions`.
 
 ## Development
 
-The extension is written in TypeScript. Its popup and options pages use React
-and Tailwind CSS.
-
-### Prerequisites
-
-- Node.js 18 or newer (`.nvmrc` selects Node.js 18; CI uses Node.js 22)
-- npm
-- Chrome, another Chromium browser, or Firefox
-
-If you use nvm, install and select the expected Node.js version before
-installing dependencies:
-
-```console
-nvm install
-nvm use
-npm ci
-```
-
-Run all commands from the repository root.
-
-### Develop in Chrome
-
-Start the development server:
-
-```console
-npm run start
-```
-
-The server watches the source files and writes the extension to `build/`. Load
-that directory as an unpacked extension from `chrome://extensions`. See
-Chrome's [development guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
-for browser-specific instructions.
-
-Refresh the extension from the extensions page after changing background
-scripts, the manifest, or other files that Chrome does not reload itself.
-
-### Develop in Firefox
-
-Start the Firefox development build:
-
-```console
-npm run start:firefox
-```
-
-In another terminal, launch the generated extension with `web-ext`:
-
-```console
-npx --yes web-ext@8.3.0 run --source-dir build
-```
-
-### Run the checks
-
-Before opening a pull request, run the code and formatting checks:
-
-```console
-npm run typecheck
-npm run lint
-npm run prettier:check
-```
-
-To apply the repository's formatting rules, run `npm run prettier`.
-
-### Build packages
-
-Create a production build and package it for the target browser:
-
-```console
-# Chrome
-npm run build
-npm run package:chrome
-
-# Firefox
-npm run build:firefox
-npm run package:firefox
-```
-
-Chrome packages are written to `artifacts/chrome/`. This directory contains a
-Web Store-ready `.zip` and a developer-installable `.crx`. Firefox packages are
-written to `artifacts/firefox/` as an AMO-ready `.zip`.
-
-The Chrome packager creates a temporary signing key by default. Set
-`CHROME_EXTENSION_PRIVATE_KEY_PATH` to an existing PEM private key when you
-need the local `.crx` to keep the same extension ID.
-
-### CI/CD
-
-GitHub Actions checks every push and every pull request targeting `main`. It
-runs the TypeScript and ESLint checks, reviews dependency changes on pull
-requests, builds both browser packages, and keeps the artifacts for 30 days.
-
-### Publish a release
-
-1. Update the version in `package.json`, for example to `1.3.1`.
-2. Commit and push the version change.
-3. Create and push a matching tag:
-
-   ```console
-   git tag v1.3.1
-   git push origin v1.3.1
-   ```
-
-The tag workflow verifies that the tag matches the version in `package.json`,
-creates a GitHub release with generated notes, and attaches the Chrome and
-Firefox packages.
-
-Chrome release packages use a temporary signing key unless the repository
-secret `CHROME_EXTENSION_PRIVATE_KEY` contains the extension's PEM private key.
-Use the same key for every release to keep the Chrome extension ID stable.
+The extension is written in TypeScript. Its popup and user guide use React
+and Tailwind CSS. It needs Node.js 24 or newer. See [AGENTS.md](AGENTS.md) for setup,
+development builds, checks, packaging, CI, and releases.
 
 ## Roadmap
 

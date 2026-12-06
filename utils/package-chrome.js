@@ -1,59 +1,50 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const { version } = require('../package.json');
 
-const version = require('../package.json').version;
-const buildDir = path.resolve('build');
-const artifactsDir = path.resolve('artifacts', 'chrome');
-const configuredKeyPath = process.env.CHROME_EXTENSION_PRIVATE_KEY_PATH
-  ? path.resolve(process.env.CHROME_EXTENSION_PRIVATE_KEY_PATH)
-  : null;
-const keyPath = configuredKeyPath && fs.existsSync(configuredKeyPath)
-  ? configuredKeyPath
-  : path.join(os.tmpdir(), `apple-hide-my-email-${process.pid}.pem`);
-const crxPath = path.join(
-  artifactsDir,
-  `apple-hide-my-email-v${version}-chrome.crx`
-);
-const zipPath = path.join(
-  artifactsDir,
-  `apple-hide-my-email-v${version}-chrome.zip`
-);
+const rootDir = path.join(__dirname, '..');
+const outDir = path.join(rootDir, 'artifacts', 'chrome');
+const crxPath = path.join(outDir, `apple-hide-my-email-v${version}-chrome.crx`);
+const zipPath = path.join(outDir, `apple-hide-my-email-v${version}-chrome.zip`);
+const crx3 = require.resolve('crx3/bin/crx3.js');
 
-if (!fs.existsSync(path.join(buildDir, 'manifest.json'))) {
-  throw new Error('The build directory does not contain manifest.json. Run a production build first.');
+let keyPath = process.env.CHROME_EXTENSION_PRIVATE_KEY_PATH;
+let tempDir = null;
+if (!keyPath || !fs.existsSync(keyPath)) {
+  console.warn(
+    'Warning: no CHROME_EXTENSION_PRIVATE_KEY_PATH key found. Signing with a temporary key; the extension ID will not be stable.'
+  );
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'apple-hme-'));
+  // crx3 creates the key when the file does not exist.
+  keyPath = path.join(tempDir, 'key.pem');
 }
 
-fs.mkdirSync(artifactsDir, { recursive: true });
-
-if (keyPath !== configuredKeyPath) {
-  fs.rmSync(keyPath, { force: true });
+fs.mkdirSync(outDir, { recursive: true });
+fs.rmSync(crxPath, { force: true });
+fs.rmSync(zipPath, { force: true });
+try {
+  execFileSync(
+    process.execPath,
+    [
+      crx3,
+      '-p',
+      keyPath,
+      '-o',
+      crxPath,
+      '-z',
+      zipPath,
+      path.join(rootDir, 'build'),
+    ],
+    { stdio: 'inherit' }
+  );
+} finally {
+  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
 }
 
-const result = spawnSync(
-  process.platform === 'win32' ? 'npx.cmd' : 'npx',
-  [
-    '--yes',
-    'crx3@2.0.0',
-    '-p',
-    keyPath,
-    '-o',
-    crxPath,
-    '-z',
-    zipPath,
-    buildDir,
-  ],
-  { stdio: 'inherit', shell: process.platform === 'win32' }
-);
-
-if (result.error) throw result.error;
-if (result.status !== 0) process.exit(result.status || 1);
-
-if (!fs.statSync(crxPath).size || !fs.statSync(zipPath).size) {
-  throw new Error('Chrome packaging did not produce valid CRX and ZIP artifacts.');
-}
-
-if (keyPath !== configuredKeyPath) {
-  fs.rmSync(keyPath, { force: true });
+for (const file of [crxPath, zipPath]) {
+  if (!fs.existsSync(file) || !fs.statSync(file).size) {
+    throw new Error(`crx3 did not produce ${path.relative(rootDir, file)}.`);
+  }
 }
